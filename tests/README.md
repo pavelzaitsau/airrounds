@@ -119,3 +119,223 @@ connected.
 We sent `info` from the Mac through the Flipper USB-to-UART bridge.
 The bridge used 115200 baud, with Flipper pin 13 for TX and pin 14 for RX.
 
+
+## UART protocol
+
+`make test` feeds UART bytes to the production protocol. It checks retries,
+a split frame, lost replies, link recovery, wrong versions, and delayed
+requests and replies. Reply tests cover cut-off replies and boot text
+before a reply. The tests also check that reception stops before storage
+starts, that a quiet stop reports its final result right away, and that the
+board reports a storage error.
+
+Use the [UART firmware and wiring][uart-protocol] for the hardware check.
+Keep a backup of the current flash before loading the UART image.
+
+1. Use the example `hello` to learn the boot ID, then start a visit.
+1. Resend the same start request. Check that the session ID stays the same.
+1. Stop a running visit. Check for `finalizing`, then poll until it ends.
+1. Run a visit and disconnect UART without removing board power.
+1. Reconnect. Send a fresh `hello` and a fresh `status`. Check the result.
+1. Send a start with version `02`. Check for `unsupported_version`.
+1. Send an old stop during a new visit. Check that the new visit continues.
+1. For `saved`, copy the PCAP and receipt from the card and run the Mac check.
+
+### T5a bench results
+
+On November 18, 2026, a Mac sent commands through the Flipper USB-to-UART
+bridge to an ESP32-S2 Wi-Fi Devboard with a microSD card. A temporary bench
+build used the Devboard's own USB port to switch its UART pins off and on.
+The board stayed powered during both runs.
+
+In each run, the board reported `running`. The test then disabled the UART
+pins for 5.9 s. A `status` request during the break timed out. After the pins
+came back, a fresh `hello` returned the same boot ID. A fresh `status` returned
+the result for the original session ID.
+
+| Session | Channel | Case | Recovered state and result |
+| --- | --- | --- | --- |
+| 1 | 1 | Control channel | `complete`, `not_observed` |
+| 2 | 11 | Approved access point | `complete`, `saved` |
+
+The saved row records the board's report. A separate Mac check of this run's
+PCAP and receipt is still open. The test used Flipper as a serial bridge.
+See the [Flipper app checks][flipper-t5b] for the T5b test scope.
+
+Before the test, we read all 4 MiB of flash and verified the backup against
+the device. After the test, we wrote back the full backup and verified the
+flash contents. The original preinstalled firmware booted from `app0` and
+reported that the microSD card was connected.
+
+The local `artifacts/t5a/hardware/` folder holds the backup and its SHA-256.
+It also holds `uart-gpio-test-final.log`, `restore-gpio-bench-final.log`, and
+`restored-runtime.log`.
+
+[flipper-t5b]: #flipper-app-t5b
+[uart-protocol]: ../docs/uart.md
+
+## Flipper app T5b
+
+`make test` connects the Flipper client to the ESP32 protocol in a host test.
+It checks stop, saving, save success, and a storage error. It drops replies
+to start and stop, then checks recovery without another command. It also
+checks incompatible firmware, late replies, and fresh status after opening
+the screen or restarting the app. It checks that a Stop press applies only
+to the selected visit and that the app reports a rejected command. It also
+checks that a new command uses a fresh ID after a lost write.
+
+`make embedded` builds the app for the pinned Flipper SDK and checks its
+imports. Use the [app guide][flipper-app] to install it for a hardware test.
+
+1. Start a visit and open **Status**. Check that the app shows **Listening**.
+1. Break UART while keeping the ESP32 powered. Check for **UART link lost**.
+1. Reconnect UART and check that the result appears.
+1. Leave **Status** before a visit ends. Return after it ends and check that
+   the screen reports the current result.
+1. Stop a visit while the board is listening. Check the stop and save
+   results. Use a storage fault to check the error result.
+
+### T5b bench results
+
+On November 18, 2026, we ran `airrounds.fap` on a Flipper Zero with firmware
+1.5.1. An ESP32-S2 bench build used its USB port to switch its UART pins
+off and on. The board stayed powered during the link break.
+The bench FAP had this SHA-256 value.
+
+`446eb8dbe5ea769248da3fbe7539f113e65aaa104512aaf1b2af4a7ecbadc6b4`
+
+| Check | Result on Flipper |
+| --- | --- |
+| Start and stop a quiet visit | **Listening**, then **Stopped** and **No beacon** |
+| Disable UART during a new visit | **UART link lost** and **Reconnecting...** |
+| Leave Status and return while UART is down | **UART link lost** |
+| Reconnect UART after about 6.6 s | **Complete** and **No beacon** |
+| Leave Status and open it again | **Complete** and **No beacon** |
+| Run a visit on the approved access point | **Complete** and **Saved** |
+
+The host tests cover the save-in-progress and error messages. The bench
+records the board's saved result. A separate Mac check of the capture and
+receipt is still open.
+
+We restored the earlier 4 MiB flash image after the test. The flash tool
+verified the written data before resetting the ESP32.
+
+The local `artifacts/t5b/hardware/final/` folder holds the screen images,
+`flipper-bench.log`, and `esp-restore.log`.
+
+### Reviewed T5 bench results
+
+On November 18, 2026, we ran the updated Flipper app with the updated ESP32
+protocol. The FAP used for this run had this SHA-256 value.
+
+`cd253558b7b0dbe2b30b82356a4cc63f1b2122da7a50cb42a6ac844775231841`
+
+The ESP32 bench build used its separate USB port to switch the UART pins
+and copy mutation replies to the test log.
+
+| Check | Result |
+| --- | --- |
+| Press **Stop** while Flipper shows **Listening** on the quiet channel | The first ESP32 reply was `stopped` and `not_observed`. Flipper showed **Stopped** and **No beacon**. |
+| Disable UART during a second visit and reopen Status | Flipper showed **UART link lost** while the ESP32 stayed powered. |
+| Reconnect after about 6.6 s | Flipper showed **Complete** and **No beacon**. The result was still visible after leaving Status and opening it again. |
+
+After the run, we restored the earlier 4 MiB ESP32 flash image. The flash
+tool verified the written data and reset the board. The local
+`artifacts/t5/hardware/reviewed/` folder holds the screen images, the UART
+test log, and the flash restore log.
+
+## Passive rounds T6
+
+`make test` runs the round scheduler with the production beacon filter and
+file writer. It supplies three BSSIDs on channel 6, then three on distinct
+channels. It checks that each saved PCAP contains the expected beacon and
+has a valid receipt. A third case moves the middle BSSID off its configured
+channel. That visit times out with no file, and the third point still saves.
+A quiet round ends when both visit windows expire. The Mac checker
+and `tcpdump` also read all eight saved test captures.
+
+The UART and Flipper tests cover empty and duplicate profiles, a changed
+request order, replies from older firmware, and recovery after a lost reply.
+They check that a stop during a save preserves the file and skips later
+points. They also check that an SD error ends the round. The scheduler tests
+reject a new start during listening or saving. The client tests reject
+replies that change the round's access points or finished results.
+
+### Bench steps
+
+1. Enter three approved access points in Flipper. Use one channel for all three.
+1. Run the round. Check that each BSSID has its own result and capture.
+1. Run with three distinct channels. Check the results in request order.
+1. Use a different channel for the middle point and run again. Check for
+   **No beacon** followed by a result for the last point.
+1. Copy the PCAPs and receipts. Run the [Mac checker][mac-checker] on each file with its BSSID.
+
+### T6 bench results
+
+On November 18, 2026, a Mac sent T6 commands to an ESP32-S2 over USB.
+A temporary bench build used the production round, radio, and microSD code.
+It also let the Mac read files from the card over USB. The same access point
+was first in all three rounds.
+
+| Case | Channels in visit order | Visit results | Round time |
+| --- | --- | --- | --- |
+| Three points on one channel | 11, 11, 11 | Saved, Saved, Saved | 4.13 s |
+| Three points on distinct channels | 11, 4, 1 | Saved, Saved, Saved | 5.10 s |
+| Middle point unavailable on its configured channel | 11, 11, 1 | Saved, No beacon, Saved | 8.00 s |
+
+In the last run, the middle BSSID still used channel 4. The ESP32 listened
+on channel 11 for that visit. The card held no PCAP or receipt for slot 2.
+The last visit still saved its beacon.
+
+The Mac checker matched all eight PCAPs to their expected BSSID and receipt.
+`tcpdump` showed one beacon per file, with the expected BSSID and channel.
+
+The first Flipper screen check lost its USB connection. On a repeat with
+firmware 1.5.1, the T6 app opened **Status** and showed **Ready**. The console
+reported 121,880 bytes of free heap during the repeat launch. The cause of
+the first failure remains open.
+
+We restored the original 4 MiB ESP32 image, verified it against the backup,
+and reset the board. The local `artifacts/t6/hardware/` folder holds the
+captures, receipts, UART replies, and bench logs.
+
+### T6 rounds started on Flipper
+
+On November 18, 2026, we repeated the three cases after review. AirRounds
+ran on a Flipper Zero with firmware 1.5.1. The Mac sent button presses to
+the Flipper interface. AirRounds sent each round to the ESP32-S2 over UART.
+The Mac read status and copied the files from microSD over the ESP32 bench
+USB port.
+
+Two points from the earlier shared-channel list timed out on the first
+attempt. We ran a fresh passive scan and selected three visible points on
+channel 11.
+
+We started AirRounds again for each case. Flipper's `top` sampled memory
+about once per second. We kept the samples where the ESP32 reported that
+the round was listening or saving. The stack value shows the least free
+space on the 4,092-byte AirRounds thread stack since launch. The heap
+value is the smallest free-heap sample for the whole Flipper.
+
+| Case | Channels | Results in visit order | Active samples | Min. stack free | Min. sampled heap free |
+| --- | --- | --- | --- | --- | --- |
+| Three points on one channel | 11, 11, 11 | Saved, Saved, Saved | 6 | 2,212 B | 118,784 B |
+| Three points on distinct channels | 11, 4, 1 | Saved, Saved, Saved | 3 | 2,284 B | 118,832 B |
+| Middle point unavailable | 11, 11, 1 | Saved, No beacon, Saved | 7 | 2,280 B | 118,752 B |
+
+For the last case, the middle point broadcast on channel 4 while Flipper
+requested channel 11. AirRounds showed **No beacon** for that point and
+**Saved** for the third. The card held no PCAP or receipt for the middle
+point. The Mac checker and `tcpdump` confirmed the BSSID, channel, and
+single beacon in all eight PCAPs. Each PCAP matched its receipt.
+
+AirRounds stayed open and showed **Complete** after every round. Flipper
+uptime increased through all three runs. We removed the temporary app
+copy, then restored and verified the original ESP32 image.
+
+The local `artifacts/t6/flipper-hardware/reviewed/` folder holds the screen
+images, memory samples, UART replies, PCAPs, and receipts.
+
+[mac-checker]: ../tools/mac/README.md
+
+[flipper-app]: ../flipper/README.md

@@ -229,6 +229,10 @@ private:
     static constexpr size_t packetCapacity = 8 + maxData;
     static constexpr uint32_t shortTimeoutMs = 500;
     static constexpr uint32_t longTimeoutMs = 3000;
+    // The ROM computes the MD5 over the whole written image before it replies, which runs well past
+    // longTimeoutMs for a full firmware (esptool budgets 8 s per megabyte). Give the digest read its
+    // own generous timeout so the verify waits for the reply instead of giving up on it.
+    static constexpr uint32_t md5TimeoutMs = 30000;
 
     void report(FlashStage reached, uint32_t done, uint32_t total) {
         stage_ = reached;
@@ -325,27 +329,61 @@ private:
         detail::writeU32(data + 4, size);
         detail::writeU32(data + 8, 0);
         detail::writeU32(data + 12, 0);
-        uint8_t digest[40];
-        size_t digestLength = 0;
-        if(!command(
-               cmdMd5,
-               data,
-               sizeof(data),
-               0,
-               longTimeoutMs,
-               nullptr,
-               digest,
-               sizeof(digest),
-               &digestLength) ||
-           digestLength < 32) {
-            return false;
-        }
-        for(size_t index = 0; index < 32; ++index) {
-            if(detail::lowerHex(static_cast<char>(digest[index])) != expected[index]) {
+        // Send the MD5 command directly. The reply cannot go through the shared command() reader:
+        // the ESP32-S2 ROM answers SPI_FLASH_MD5 with a short status-only ack frame before the frame
+        // that carries the digest, and command() returns on the first matching frame, so it would
+        // hand back an empty result. Read frames here until the digest frame arrives.
+        packet_[0] = 0x00;
+        packet_[1] = cmdMd5;
+        packet_[2] = sizeof(data);
+        packet_[3] = 0;
+        detail::writeU32(packet_ + 4, 0);
+        memcpy(packet_ + 8, data, sizeof(data));
+        slipWrite(packet_, 8 + sizeof(data));
+        for(int frame = 0; frame < 64; ++frame) {
+            size_t length = 0;
+            if(!slipRead(md5TimeoutMs, length)) {
+                return false;
+            }
+            if(length < 10 || response_[0] != 0x01 || response_[1] != cmdMd5) {
+                continue;
+            }
+            const size_t payload = static_cast<size_t>(response_[2]) |
+                                   (static_cast<size_t>(response_[3]) << 8U);
+            if(8 + payload > length) {
+                continue;
+            }
+            // The digest sits at the front of the data; the status trails it (2 bytes on the ESP32,
+            // 4 on the ESP32-S2). A 32-ASCII reply means the original ESP32; 16 raw bytes mean the
+            // ESP32-S2 and later. Frames too short to hold a digest are the status-only ack: the ack
+            // carries no error here (the write already succeeded block by block), so read the next.
+            if(payload >= 34) {
+                for(size_t index = 0; index < 32; ++index) {
+                    if(detail::lowerHex(static_cast<char>(response_[8 + index])) !=
+                       detail::lowerHex(expected[index])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            if(payload >= 18) {
+                static const char hex[] = "0123456789abcdef";
+                for(size_t index = 0; index < 16; ++index) {
+                    if(hex[(response_[8 + index] >> 4U) & 0x0FU] !=
+                           detail::lowerHex(expected[index * 2]) ||
+                       hex[response_[8 + index] & 0x0FU] !=
+                           detail::lowerHex(expected[index * 2 + 1])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            // Status-only ack: a non-zero status byte is a real failure; otherwise keep reading.
+            if(payload >= 2 && response_[8] != 0) {
                 return false;
             }
         }
-        return true;
+        return false;
     }
 
     // Send a command packet and read the matching response. value, respData, and respLength are

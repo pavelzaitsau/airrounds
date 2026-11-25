@@ -229,6 +229,12 @@ struct App {
     uint32_t flashTotal = 0;
     FlashError flashError = FlashError::none;
     bool flashing = false;
+    // DEBUG: the board's raw MD5 reply from the last verify, surfaced on the mismatch screen.
+    size_t vDigestLen = 0;
+    uint8_t vDigest[40]{};
+    size_t vPayload = 0;
+    size_t vFrameLen = 0;
+    uint8_t vFrame[24]{};
 #ifndef AIRROUNDS_EMULATOR
     FuriThread* flashThread = nullptr;
     File* flashImage = nullptr;
@@ -586,6 +592,11 @@ void showHome(Frame& frame, const App& app) {
     }
     frame.row("Access points");
     frame.row("Last result");
+    // Recovery: a failed flash leaves the Devboard in the ROM serial loader, so it stops answering
+    // the handshake and supportsScan() turns false, which hides the full menu's "Flash board
+    // hardware". Keep a flash entry here so a board that is down can still be reflashed; the flasher
+    // force-enters the ROM loader over EN/IO0 itself, and the active-image attestation still gates.
+    frame.row("Flash board hardware");
     frame.selected = static_cast<int>(app.focus);
     Action action = Action::last;
     if(app.focus == 0) {
@@ -605,6 +616,8 @@ void showHome(Frame& frame, const App& app) {
         }
     } else if(app.focus == 1) {
         action = Action::points;
+    } else if(app.focus == 3) {
+        action = Action::flashBoard;
     }
     frame.binding = {action, app.focus, {}};
 }
@@ -885,6 +898,20 @@ int32_t flashWorker(void* context) {
     auto* flasher = new(std::nothrow) flipper::EspFlasher(io);
     app.flashError = flasher == nullptr ? FlashError::overflow :
                                           flasher->flash(app.flashManifest, flashProgress, &app);
+    if(flasher != nullptr) {
+        // DEBUG: carry the board's raw MD5 reply back for the mismatch screen.
+        app.vDigestLen = flasher->lastDigestLen;
+        for(size_t index = 0; index < flasher->lastDigestLen && index < sizeof(app.vDigest);
+            ++index) {
+            app.vDigest[index] = flasher->lastDigest[index];
+        }
+        app.vPayload = flasher->lastPayload;
+        app.vFrameLen = flasher->lastFrameLen;
+        for(size_t index = 0; index < flasher->lastFrameLen && index < sizeof(app.vFrame);
+            ++index) {
+            app.vFrame[index] = flasher->lastFrame[index];
+        }
+    }
     delete flasher;
     app.flashComplete.store(true, std::memory_order_release);
     return 0;
@@ -999,6 +1026,26 @@ void showFlash(Frame& frame, const App& app) {
         // means the board never entered it. Prompt the manual entry the sync retries then catch.
         if(app.flashError == FlashError::sync) {
             frame.row("Hold BOOT, tap RESET");
+        }
+        if(app.flashError == FlashError::mismatch) {
+            // DEBUG: show the board's raw MD5 reply (length + first 6 bytes) against the expected
+            // digest, to tell a verify-format bug from a genuinely corrupt write.
+            static const char hx[] = "0123456789abcdef";
+            char fr[16];
+            size_t fn = app.vFrameLen < 5 ? app.vFrameLen : 5;
+            size_t fw = 0;
+            for(size_t i = 0; i < fn; ++i) {
+                fr[fw++] = hx[(app.vFrame[i] >> 4U) & 0x0FU];
+                fr[fw++] = hx[app.vFrame[i] & 0x0FU];
+            }
+            fr[fw] = '\0';
+            char line[24];
+            snprintf(line, sizeof(line), "dl%u pl%u", static_cast<unsigned>(app.vDigestLen),
+                     static_cast<unsigned>(app.vPayload));
+            frame.row(line);
+            char line2[24];
+            snprintf(line2, sizeof(line2), "fl%u f:%s", static_cast<unsigned>(app.vFrameLen), fr);
+            frame.row(line2);
         }
         snprintf(frame.hint, sizeof(frame.hint), "%s", "OK to retry");
         frame.binding = {Action::flashBoard, 0, {}};

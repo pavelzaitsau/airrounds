@@ -38,9 +38,11 @@ def eapol_frame(message, *, bssid=BSSID, client=CLIENT, key_data=0):
     return bytes(mac) + b"\xaa\xaa\x03\x00\x00\x00\x88\x8e" + eapol + bytes(body)
 
 
-def eapol_capture(messages, *, clients=None):
+def eapol_capture(messages, *, clients=None, lead_beacon=False):
     clients = clients if clients is not None else [CLIENT] * len(messages)
     data = header()
+    if lead_beacon:
+        data += record(frame=BEACON) # The active mode writes the target's beacon first.
     for message, client in zip(messages, clients):
         data += record(frame=eapol_frame(message, client=client))
     return data

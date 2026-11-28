@@ -7,6 +7,6 @@ App(
     fap_category="GPIO",
     fap_icon="icon_10x10.png",
     fap_author="Pavel Zaitsau",
-    fap_version="0.2",
+    fap_version="0.3",
     fap_description="Passive, receive-only Wi-Fi capture for Flipper Zero and the ESP32-S2 Wi-Fi Devboard.",
 )

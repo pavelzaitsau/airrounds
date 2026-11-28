@@ -51,8 +51,9 @@ and does not encourage any. The Mac tool `tools/mac/check_pcap.py` checks a
 transferred capture. It verifies the file structure and the receipt. With
 `--bssid`, it confirms that the file holds a beacon from that access point and
 reports its SSID. With `--eapol` and `--bssid`, it confirms that every record is
-an EAPOL-Key frame for that access point, reports which handshake messages the
-file holds per client, and reports the crackable message pairs. It
+an EAPOL-Key frame for that access point, except one optional leading beacon for
+it whose SSID it reports; it reports which handshake messages the file holds per
+client, and reports the crackable message pairs. It
 reads the 802.11 header, the EAPOL packet type, and the key-info flags; it reads
 the client address only to group frames by client, and prints no client MAC
 address. It reads no nonce, MIC, or key data. Decryption and key derivation stay
@@ -183,6 +184,7 @@ confinement has its own safeguards in [active operation](#active-operation).
 | Build gate | A host test fails the build when `firmware/esp32/**` contains a transmit call or a non-`WIFI_MODE_NULL` radio mode, through an allowlist of the radio calls the firmware uses. | `tests/mac/test_receive_only.py` |
 | Declared frame types only | The receive filter and the PCAP writer pass only the frame types a mode declares. | `PassiveVisit::receiveFilter` in `passive_visit.h`; `writePcapRecords` in `firmware/esp32/storage/pcap_record.h` |
 | EAPOL writer gate | A second, independent check keyed off the declared data type requires every data record to carry the EAPOL ethertype, so a parser defect in the mode cannot save another data frame. | `containsEapolEthertype` in `firmware/esp32/storage/pcap_record.h` |
+| Beacon writer gate | A second, independent check keyed off the declared management type requires every management record to be a broadcast beacon, so a parser defect in a mode cannot save another management frame, such as a transmitted deauthentication frame. | `isBroadcastBeacon` in `firmware/esp32/storage/pcap_record.h` |
 | Visited access point only | Beacon and EAPOL drop every frame whose BSSID is not the access point they are visiting. | `PassiveSession::receive` in `firmware/esp32/session/passive_session.h`; `EapolMode::onFrame` in `firmware/esp32/session/eapol_mode.h`; [admission checklist](capture-modes-design.md#admission-checklist) for new modes |
 | Scan writes no capture | A scan keeps beacons for the scan list and never mounts the microSD card. | `PassiveVisit::startScan`, `pollScan`, and `finishScan` in `passive_visit.h` |
 
@@ -219,10 +221,14 @@ build has no active mode and no transmit path, and the receive-only safeguards
 above describe that default build.
 
 The passive four limits still bind the active mode, except that it transmits
-under the limits below. The passive capture of the handshake, the no-decryption
-rule, and the own-or-permitted-network rule all still hold. The mode captures the
-handshake with the same target-access-point filter as passive EAPOL. Only the
-transmit side is new.
+under the limits below. The no-decryption rule and the own-or-permitted-network
+rule all still hold. The mode captures the handshake with the same
+target-access-point filter as passive EAPOL. The transmit side is new. The
+receive side also changes: the mode declares management frames as well as data
+frames and writes the target access point's own beacon as the first record of the
+handshake file, so the capture carries the SSID that an attacker tool needs. The
+beacon is a broadcast frame the access point already sends; the mode keeps only
+the first beacon whose BSSID is the target, and never a transmitted frame.
 
 | Limit | Rule |
 | --- | --- |

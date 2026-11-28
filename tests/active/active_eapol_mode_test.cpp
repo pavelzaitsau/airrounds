@@ -71,6 +71,31 @@ std::vector<uint8_t> handshake(int message, const uint8_t peer[6],
     return frame;
 }
 
+// A valid 2.4 GHz beacon for apBssid on the given channel, in the form parseBeacon accepts:
+// broadcast destination, source equal to the BSSID, then SSID, Supported Rates, and DS Parameter
+// tagged elements. The DS Parameter channel must match the receive channel.
+std::vector<uint8_t> beacon(const uint8_t apBssid[6], uint8_t channel,
+                            const std::vector<uint8_t>& ssid = {'A', 'P'}) {
+    const uint8_t broadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    std::vector<uint8_t> frame(36, 0); // 24-byte header plus the 12 fixed beacon fields.
+    frame[0] = 0x80;                             // Beacon, no DS bits, not protected.
+    std::memcpy(frame.data() + 4, broadcast, 6); // Addr1: destination, broadcast.
+    std::memcpy(frame.data() + 10, apBssid, 6);  // Addr2: source, the BSSID.
+    std::memcpy(frame.data() + 16, apBssid, 6);  // Addr3: the BSSID.
+    frame.push_back(0);                                 // SSID element id.
+    frame.push_back(static_cast<uint8_t>(ssid.size())); // SSID length.
+    frame.insert(frame.end(), ssid.begin(), ssid.end());
+    frame.push_back(1); // Supported Rates element id.
+    frame.push_back(4); // Four rate bytes.
+    for (int i = 0; i < 4; ++i) {
+        frame.push_back(0x82);
+    }
+    frame.push_back(3); // DS Parameter element id.
+    frame.push_back(1); // One byte: the channel.
+    frame.push_back(channel);
+    return frame;
+}
+
 std::vector<uint8_t> pmkidKeyData() {
     std::vector<uint8_t> kde = {0xDD, 0x14, 0x00, 0x0F, 0xAC, 0x04}; // PMKID KDE, length 20.
     for (uint8_t index = 0; index < 16; ++index) {
@@ -95,7 +120,8 @@ ModeContext contextFor(Capture& capture, TransmitBudget& budget) {
 void testIdentity() {
     ActiveEapolMode mode;
     assert(mode.id() == CaptureModeId::active);
-    assert(mode.needs().frameTypes == airrounds::storage::dataFrames);
+    assert(mode.needs().frameTypes ==
+           (airrounds::storage::managementFrames | airrounds::storage::dataFrames));
 }
 
 void testTargetLearning() {
@@ -283,6 +309,89 @@ void testResultDelegates() {
     assert(mode.finish() == ModeResult::found && mode.recordCount() == 1);
 }
 
+void testBeaconRetention() {
+    const uint8_t elsewhere[6] = {2, 0, 0, 0, 0, 9};
+
+    // The target's beacon is retained as record 0, ahead of the EAPOL chain, and does not teach a
+    // client. The handshake then follows it.
+    {
+        ActiveEapolMode mode;
+        assert(mode.begin(target, 60000000));
+        const auto b = beacon(bssid, 6);
+        assert(mode.onFrame(b.data(), b.size(), 6, 500)); // Retained, so onFrame accepts it.
+        assert(!mode.hasTarget());
+        assert(mode.recordCount() == 1);
+        const auto record0 = mode.record(0);
+        assert(record0.size == b.size() && record0.frame[0] == 0x80);
+        assert(std::memcmp(record0.frame, b.data(), b.size()) == 0);
+
+        const auto m2 = handshake(2, client);
+        assert(mode.onFrame(m2.data(), m2.size(), 6, 1000));
+        assert(mode.recordCount() == 2);
+        assert(mode.record(0).frame[0] == 0x80);                      // Beacon first.
+        assert(mode.record(1).size == m2.size());                     // Handshake after.
+    }
+    // Only the first beacon is kept.
+    {
+        ActiveEapolMode mode;
+        assert(mode.begin(target, 60000000));
+        const auto first = beacon(bssid, 6);
+        const auto second = beacon(bssid, 6, {'B', 'B'});
+        assert(mode.onFrame(first.data(), first.size(), 6, 500));
+        assert(!mode.onFrame(second.data(), second.size(), 6, 600)); // Already held.
+        assert(mode.recordCount() == 1 && mode.record(0).size == first.size());
+    }
+    // A beacon for another access point is never retained.
+    {
+        ActiveEapolMode mode;
+        assert(mode.begin(target, 60000000));
+        const auto other = beacon(elsewhere, 6);
+        assert(!mode.onFrame(other.data(), other.size(), 6, 500));
+        assert(mode.recordCount() == 0);
+    }
+    // A deauthentication frame (0xc0) is management but not a beacon, so it is never retained: the
+    // transmitted frame can never reach the capture file.
+    {
+        ActiveEapolMode mode;
+        assert(mode.begin(target, 60000000));
+        std::vector<uint8_t> deauth(26, 0);
+        deauth[0] = 0xC0;
+        std::memcpy(deauth.data() + 4, client, 6);
+        std::memcpy(deauth.data() + 10, bssid, 6);
+        std::memcpy(deauth.data() + 16, bssid, 6);
+        assert(!mode.onFrame(deauth.data(), deauth.size(), 6, 500));
+        assert(mode.recordCount() == 0);
+
+        // A frame with a valid beacon body but a deauthentication frame control (0xc0) is still
+        // rejected: the frame-control gate, not just the length, keeps the transmitted frame out.
+        auto disguised = beacon(bssid, 6);
+        disguised[0] = 0xC0;
+        assert(disguised.size() >= 38); // Past the length guard, so only frame control can reject.
+        assert(!mode.onFrame(disguised.data(), disguised.size(), 6, 550));
+        assert(mode.recordCount() == 0);
+    }
+}
+
+// Regression for the S1 risk: retaining a beacon must not set handshakeSeen_, or poll would stop
+// the deauthentication burst before it transmits and the active mode would degrade to passive.
+void testBeaconDoesNotBlockTransmit() {
+    ActiveEapolMode mode;
+    Capture capture;
+    TransmitBudget budget;
+    budget.seed(30);
+    ModeContext context = contextFor(capture, budget);
+
+    assert(mode.begin(target, 60000000));
+    const auto b = beacon(bssid, 6);
+    assert(mode.onFrame(b.data(), b.size(), 6, 500)); // Beacon retained.
+    const auto learn = uplink(client);
+    mode.onFrame(learn.data(), learn.size(), 6, 1000); // Target learned.
+
+    mode.poll(1000, context);
+    assert(capture.frames.size() == 1 && mode.transmittedFrames() == 1); // Still transmits.
+    assert(mode.recordCount() == 1 && mode.record(0).frame[0] == 0x80);  // Beacon still held.
+}
+
 } // namespace
 
 int main() {
@@ -293,6 +402,8 @@ int main() {
     testAutoStopMidBurst();
     testEarlyFinish();
     testResultDelegates();
+    testBeaconRetention();
+    testBeaconDoesNotBlockTransmit();
     std::cout << "active EAPOL mode tests passed\n";
     return 0;
 }

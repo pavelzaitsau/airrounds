@@ -152,10 +152,20 @@ def check_records(stream, bssid, verify_receipt, eapol=False):
         if verify_receipt:
             crc = zlib.crc32(frame, zlib.crc32(record, crc))
         if eapol:
-            # Every record must be a placeable EAPOL-Key frame for the target BSSID; the firmware
-            # writes nothing else, so a failure here points at a writer or a mode defect.
+            # Records are the target BSSID's EAPOL-Key frames, led by one optional beacon. The
+            # active mode writes the beacon first so its SSID travels with the handshake (the SSID
+            # is mandatory to recover the PMK); every other record must be a placeable EAPOL-Key
+            # frame, so a failure here points at a writer or a mode defect.
             placed = eapol_message(frame, bssid)
             if placed is None:
+                # Accept one leading beacon (frame control 0x80) for the BSSID, mirroring the
+                # writer, which emits only a beacon as record 0; a probe response (0x50) is not
+                # written here, so it is rejected.
+                if count == 1 and ssid is None and frame[:1] == b"\x80":
+                    candidate = observed_ssid(frame, bssid)
+                    if candidate is not None:
+                        ssid = candidate
+                        continue
                 raise CheckError(f"unsupported: record {count} is not an EAPOL-Key frame for the BSSID")
             client, message = placed
             entry = next((messages for address, messages in clients if address == client), None)
@@ -194,15 +204,20 @@ def parse_bssid(value):
     return address
 
 
-def report_eapol(bssid, count, size, link_type, clients, has_receipt):
+def report_eapol(bssid, count, size, link_type, clients, has_receipt, ssid):
     """Print the handshake messages and the crackable message pairs per client, then return the exit
     code: 0 when one client holds a valid hashcat message pair (M1+M2, M1+M4, M2+M3, or M3+M4), 3
     for the target with no such pair. Clients are numbered in order of first appearance; no client MAC
     address is printed. The check reads no nonce or MIC, so a reported pair means the two messages
-    are present, not that the capture is proven crackable."""
+    are present, not that the capture is proven crackable. ssid is the SSID a leading beacon
+    carried, or None when the capture had no beacon (then hashcat cannot recover the PMK)."""
     address = bssid.hex(":")
     receipt = ", receipt matches" if has_receipt else ""
-    print(f"EAPOL: {count} record(s), {size} bytes, {link_type}, BSSID {address}{receipt}")
+    if ssid is None:
+        ssid_text = ", no beacon (SSID missing)"
+    else:
+        ssid_text = f", SSID hex {ssid.hex()}" if ssid else ", SSID unknown"
+    print(f"EAPOL: {count} record(s), {size} bytes, {link_type}, BSSID {address}{ssid_text}{receipt}")
     crackable = False
     for index, (_client, messages) in enumerate(clients, start=1):
         line = f"client {index}: messages " + ", ".join(str(message) for message in sorted(messages))
@@ -246,7 +261,7 @@ def main():
 
     if args.eapol:
         return report_eapol(args.bssid, count, size, link_type, clients,
-                            args.receipt is not None)
+                            args.receipt is not None, ssid)
 
     context = ""
     if args.bssid is not None:

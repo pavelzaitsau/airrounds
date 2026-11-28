@@ -87,8 +87,9 @@ covers the whole file. A set with zero records creates no file.
 
 The visit still owns one file: `visit-<boot>-<session>-<slot>.pcap`. The Mac
 check `tools/mac/check_pcap.py` accepts a beacon or a probe response for the
-BSSID, or with `--eapol` the EAPOL-Key handshake frames for it. A mode that saves
-other frames needs its own Mac criterion before its results count as verified.
+BSSID, or with `--eapol` the EAPOL-Key handshake frames for it, led by one
+optional beacon for the BSSID. A mode that saves other frames needs its own Mac
+criterion before its results count as verified.
 
 ### Results
 
@@ -268,21 +269,28 @@ default build excludes it. The requirements are in [T12](t12.md).
   and still saves every message it captured before the exit.
 - **Timing.** The mode uses the 60 s point budget of passive EAPOL. The burst runs
   in the first second. The rest of the budget captures the rejoin.
-- **Frame types.** The mode declares `dataFrames`, as passive EAPOL does. The
-  receive filter passes `WIFI_PROMIS_FILTER_MASK_DATA`. It needs no management or
-  control receive.
-- **Records.** The saved records are the EAPOL-Key frames, one to four, exactly as
-  passive EAPOL saves them. The mode does not save the frames it transmits; the
-  journal records those instead.
-- **Identifiers.** The PCAP holds the handshake frames, so the target BSSID, the
-  client MAC address, and the EAPOL-Key fields reach the card, as for passive
-  EAPOL. The journal holds the transmit audit, because a deauthentication frame is
-  a management frame and the mode declares `dataFrames` only: the shared writer's
-  frame-type gate and the `check_pcap.py --eapol` invariant both refuse a
-  management frame in the capture PCAP, so a transmitted frame never reaches it.
-  The audit records the reason code, the frame count, the target BSSID, the target
-  client MAC address, and a timestamp per transmitted frame. No client MAC address
-  reaches the Flipper screen.
+- **Frame types.** The mode declares `managementFrames | dataFrames`, unlike passive
+  EAPOL, which declares `dataFrames` only. The receive filter passes
+  `WIFI_PROMIS_FILTER_MASK_MGMT` and `WIFI_PROMIS_FILTER_MASK_DATA`. It needs the
+  data frames for the handshake and the management frames for the target's beacon.
+  The beacon carries the SSID, which hcxpcapngtool needs to recover the PMK; without
+  the beacon in the same file the handshake is uncrackable.
+- **Records.** The mode saves one validated beacon for the target, when it saw one,
+  as the first record, then the EAPOL-Key chain of one to four frames. The beacon
+  travels with the handshake so the SSID reaches the attacker's tool. The beacon
+  buffer adds one snap length (2304 bytes) of RAM, in the active build only. The
+  mode does not save the frames it transmits; the journal records those instead.
+- **Identifiers.** The PCAP holds the leading beacon and the handshake frames, so
+  the target BSSID, the SSID, the client MAC address, and the EAPOL-Key fields reach
+  the card. The transmitted deauthentication frame never reaches the PCAP:
+  `session::parseBeacon` retains only a beacon (frame control `0x80`) for the target
+  BSSID, so a deauthentication frame (`0xc0`) is never retained; the writer's own
+  beacon gate (`isBroadcastBeacon`) independently refuses any management record that
+  is not a broadcast beacon; and `check_pcap.py --eapol` accepts only one leading
+  beacon and rejects any other management record. The journal holds the transmit
+  audit: the reason code, the
+  frame count, the target BSSID, the target client MAC address, and a timestamp per
+  transmitted frame. No client MAC address reaches the Flipper screen.
 - **Target.** The mode drops every received frame whose BSSID is not the target,
   as passive EAPOL does, and it transmits only to a client of the target.
 - **Payload.** The mode decrypts nothing and derives no key. It saves only the raw

@@ -87,6 +87,19 @@ inline bool containsEapolEthertype(const uint8_t* frame, size_t size) {
            frame[header + 7] == 0x8e;
 }
 
+// A second, independent gate for the writer, keyed off the declared management type. Every mode
+// that declares management frames saves only the visited access point's beacon (frame control 0x80
+// with a broadcast destination), so a defect in a mode's parser cannot place another management
+// frame, such as a transmitted deauthentication frame, in the file. Like the EAPOL gate, it
+// re-derives the check locally and stays independent of session/.
+inline bool isBroadcastBeacon(const uint8_t* frame, size_t size) {
+    if (frame == nullptr || size < managementHeaderSize || frame[0] != 0x80U) {
+        return false;
+    }
+    static const uint8_t broadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    return memcmp(frame + 4, broadcast, sizeof(broadcast)) == 0;
+}
+
 inline size_t pcapRecordFileSize(size_t frameSize) {
     return pcapFileHeaderSize + pcapRecordHeaderSize + frameSize;
 }
@@ -158,16 +171,24 @@ inline bool recordsAllowed(const RecordSource& records, uint8_t allowedTypes) {
         return false;
     }
     const bool eapolGate = (allowedTypes & dataFrames) != 0;
+    const bool beaconGate = (allowedTypes & managementFrames) != 0;
     for (size_t index = 0; index < records.recordCount(); ++index) {
         const auto record = records.record(index);
         if (!frameAllowed(record.frame, record.size, allowedTypes) ||
             record.size > pcapSnapLength) {
             return false;
         }
+        const uint8_t frameType = frameTypeOf(record.frame, record.size);
         // A data mode saves EAPOL frames only. Every data record must carry the EAPOL ethertype,
         // whatever other types the mode declared; management and control records are unaffected.
-        if (eapolGate && (frameTypeOf(record.frame, record.size) & dataFrames) != 0 &&
+        if (eapolGate && (frameType & dataFrames) != 0 &&
             !containsEapolEthertype(record.frame, record.size)) {
+            return false;
+        }
+        // A management mode saves the visited access point's beacon only. Every management record
+        // must be a broadcast beacon, so a transmitted frame can never reach the file.
+        if (beaconGate && (frameType & managementFrames) != 0 &&
+            !isBroadcastBeacon(record.frame, record.size)) {
             return false;
         }
     }

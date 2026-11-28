@@ -431,7 +431,7 @@ void testWriterEapolGate(const std::string& directory) {
     constexpr uint8_t dataAndManagement = storage::dataFrames | storage::managementFrames;
 
     Chain mixed;
-    mixed.frames.emplace_back(beacon.begin(), beacon.end()); // Management, unaffected by the gate.
+    mixed.frames.emplace_back(beacon.begin(), beacon.end()); // A broadcast beacon passes both gates.
     std::vector<uint8_t> nonEapolData(40, 0);
     nonEapolData[0] = 0x08; // A data frame without the EAPOL ethertype.
     mixed.frames.emplace_back(nonEapolData.begin(), nonEapolData.end());
@@ -465,6 +465,38 @@ void testWriterEapolGate(const std::string& directory) {
                     .saved &&
                 !exists(ipPath),
             "the writer gate refuses a data frame whose ethertype is not EAPOL");
+}
+
+// The writer's second gate keyed off the declared management type: a management record that is not
+// a broadcast beacon is refused, so a transmitted frame cannot reach a capture that declares
+// management frames. The visited access point's broadcast beacon passes.
+void testWriterBeaconGate(const std::string& directory) {
+    // A deauthentication frame (frame control 0xc0) is a management frame but not a beacon.
+    std::vector<uint8_t> deauth(40, 0);
+    deauth[0] = 0xC0;
+    const std::string deauthPath = directory + "/deauth_refused.pcap";
+    require(!storage::writePcapRecord(deauthPath.c_str(), deauth.data(), deauth.size(), 0,
+                                      storage::managementFrames)
+                    .saved &&
+                !exists(deauthPath),
+            "the writer gate refuses a management frame that is not a beacon");
+
+    // A beacon with a non-broadcast destination is not the visited access point's broadcast beacon.
+    std::vector<uint8_t> directed(beacon.begin(), beacon.end());
+    directed[4] = 0x02; // Clear the broadcast destination.
+    const std::string directedPath = directory + "/directed_refused.pcap";
+    require(!storage::writePcapRecord(directedPath.c_str(), directed.data(), directed.size(), 0,
+                                      storage::managementFrames)
+                    .saved &&
+                !exists(directedPath),
+            "the writer gate refuses a beacon whose destination is not broadcast");
+
+    // The visited access point's broadcast beacon passes the gate.
+    const std::string okPath = directory + "/beacon_ok.pcap";
+    require(storage::writePcapRecord(okPath.c_str(), beacon.data(), beacon.size(), 0,
+                                     storage::managementFrames)
+                .saved,
+            "a broadcast beacon passes the beacon gate");
 }
 
 // One cohesive scenario sequence; splitting it would scatter the handshake setup it shares.
@@ -711,6 +743,7 @@ int main(int argc, char** argv) try {
     testChainOfFrames(directory);
     testEapolParser();
     testWriterEapolGate(directory);
+    testWriterBeaconGate(directory);
     testEapolMode(directory);
     std::cout << "capture mode tests passed\n";
     return EXIT_SUCCESS;

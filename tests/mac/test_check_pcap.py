@@ -295,8 +295,39 @@ class CheckPcapTest(unittest.TestCase):
         client_two_line = next(line for line in result.stdout.splitlines() if line.startswith("client 2:"))
         self.assertNotIn("pairs", client_two_line)
 
+    def test_eapol_leading_beacon_reports_ssid(self):
+        # The active mode writes the target's beacon first; the check accepts it, reports its SSID,
+        # and still finds the handshake pair that follows.
+        result = self.run_eapol(eapol_capture([1, 2], lead_beacon=True), 0)
+        self.assertTrue(result.stdout.startswith("EAPOL:"), result.stdout)
+        self.assertIn("SSID hex 416972526f756e6473", result.stdout)
+        self.assertIn("client 1: messages 1, 2; pairs M1+M2", result.stdout)
+
+    def test_eapol_lone_beacon_is_accepted_but_has_no_pair(self):
+        # A beacon with no handshake carries the SSID but no crackable pair.
+        result = self.run_eapol(header() + record(frame=BEACON), 3)
+        self.assertIn("SSID hex 416972526f756e6473", result.stdout)
+        self.assertIn("no crackable pair", result.stderr)
+
+    def test_eapol_reports_missing_beacon(self):
+        # Without a leading beacon the SSID is absent, so hashcat cannot recover the PMK.
+        result = self.run_eapol(eapol_capture([1, 2]), 0)
+        self.assertIn("no beacon (SSID missing)", result.stdout)
+
     def test_eapol_rejects_a_non_eapol_record(self):
-        result = self.run_eapol(header() + record(frame=BEACON), 1)
+        # A beacon is accepted only as the first record; one after the handshake is a defect.
+        result = self.run_eapol(eapol_capture([1]) + record(frame=BEACON), 1)
+        self.assertIn("not an EAPOL-Key frame", result.stderr)
+        # A non-beacon, non-EAPOL frame is always rejected.
+        other = bytearray(BEACON)
+        other[0] = 0x40 # A probe request: management, but observed_ssid rejects it.
+        result = self.run_eapol(header() + record(frame=bytes(other)), 1)
+        self.assertIn("not an EAPOL-Key frame", result.stderr)
+        # A probe response (0x50) carries the SSID but the writer never emits it as record 0, so
+        # the leading record is restricted to a beacon (0x80) and the probe response is rejected.
+        probe = bytearray(BEACON)
+        probe[0] = 0x50
+        result = self.run_eapol(header() + record(frame=bytes(probe)), 1)
         self.assertIn("not an EAPOL-Key frame", result.stderr)
 
     def test_eapol_output_holds_no_client_mac(self):

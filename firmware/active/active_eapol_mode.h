@@ -8,6 +8,7 @@
 
 #include "deauth_frame.h"
 #include "eapol_mode.h"
+#include "passive_session.h"
 
 namespace airrounds {
 namespace active {
@@ -30,7 +31,12 @@ public:
     static constexpr uint64_t reBurstWaitUs = 5000000; // 5 s before the retry burst.
 
     session::CaptureModeId id() const override { return session::CaptureModeId::active; }
-    session::RadioNeeds needs() const override { return eapol_.needs(); }
+    // Management frames join the data frames EapolMode needs, so the visit also receives the
+    // target's beacon. The beacon carries the SSID, which hcxpcapngtool needs to recover the PMK;
+    // without it in the same file the handshake is uncrackable. See docs/capture-modes-design.md.
+    session::RadioNeeds needs() const override {
+        return {storage::managementFrames | storage::dataFrames};
+    }
 
     void reset() override {
         eapol_.reset();
@@ -44,16 +50,20 @@ public:
     }
 
     // In the receive callback, under the receive lock. Learns the target client from an uplink data
-    // frame, then delegates the capture. Any accepted EAPOL-Key stops the transmit.
+    // frame, retains the target's beacon once, then delegates the capture. Only an accepted
+    // EAPOL-Key stops the transmit: the retained beacon must never set handshakeSeen_, or poll
+    // would stop the deauthentication burst before it transmits and the active mode would degrade
+    // to passive. The beacon only joins the accepted-frame count through the return value.
     bool onFrame(const uint8_t* frame, size_t size, uint8_t channel, uint64_t elapsedUs) override {
         if (!targetReady_.load(std::memory_order_relaxed)) {
             learnClient(frame, size, channel);
         }
-        const bool accepted = eapol_.onFrame(frame, size, channel, elapsedUs);
-        if (accepted) {
+        const bool beaconRetained = retainBeacon(frame, size, channel, elapsedUs);
+        const bool eapolAccepted = eapol_.onFrame(frame, size, channel, elapsedUs);
+        if (eapolAccepted) {
             handshakeSeen_.store(true, std::memory_order_release);
         }
-        return accepted;
+        return eapolAccepted || beaconRetained;
     }
 
     bool done(uint64_t elapsedUs) const override {
@@ -95,8 +105,21 @@ public:
         }
     }
 
-    size_t recordCount() const override { return eapol_.recordCount(); }
-    storage::PcapRecord record(size_t index) const override { return eapol_.record(index); }
+    // The retained beacon is record 0, ahead of the EAPOL chain, so hcxpcapngtool reads the SSID
+    // before the handshake. Reception stops before the save iterates these, so the non-atomic
+    // beacon members are safe to read here (same contract EapolMode relies on for its frames).
+    size_t recordCount() const override {
+        return (beaconHeld_ ? 1U : 0U) + eapol_.recordCount();
+    }
+    storage::PcapRecord record(size_t index) const override {
+        if (beaconHeld_) {
+            if (index == 0) {
+                return {beaconFrame_, beaconSize_, beaconTs_};
+            }
+            return eapol_.record(index - 1);
+        }
+        return eapol_.record(index);
+    }
 
     bool hasTarget() const { return targetReady_.load(std::memory_order_acquire); }
     const uint8_t* targetClient() const { return targetClient_; }
@@ -120,6 +143,29 @@ private:
         lastFrameUs_ = 0;
         nextBurstUs_ = 0;
         sentFrames_ = 0;
+        beaconHeld_ = false;
+        beaconSize_ = 0;
+        beaconTs_ = 0;
+    }
+
+    // Retain the first beacon for the target access point. parseBeacon validates it is a beacon
+    // (frame control 0x80, broadcast destination, SSID element present), so a transmitted
+    // deauthentication frame (0xc0) can never be retained. The BSSID match keeps only the target's
+    // beacon, never another network's. Parse and copy only; no allocation, no I/O.
+    bool retainBeacon(const uint8_t* frame, size_t size, uint8_t channel, uint64_t elapsedUs) {
+        if (beaconHeld_) {
+            return false;
+        }
+        session::BeaconView view;
+        if (!session::parseBeacon(channel, frame, size, view) ||
+            memcmp(view.bssid, target_.bssid, 6) != 0) {
+            return false;
+        }
+        memcpy(beaconFrame_, frame, size);
+        beaconSize_ = static_cast<uint16_t>(size);
+        beaconTs_ = static_cast<uint32_t>(elapsedUs);
+        beaconHeld_ = true;
+        return true;
     }
 
     // Latch the target from an uplink data frame for the target access point: ToDS set, FromDS
@@ -159,6 +205,12 @@ private:
     uint32_t sentFrames_ = 0;
     uint64_t lastFrameUs_ = 0;
     uint64_t nextBurstUs_ = 0;
+    // The target's beacon, written as record 0 of the handshake file so the SSID travels with it.
+    // Written in onFrame (receive lock), read in record() after reception stops; never both at once.
+    uint8_t beaconFrame_[session::maxBeaconSize]{};
+    uint16_t beaconSize_ = 0;
+    uint32_t beaconTs_ = 0;
+    bool beaconHeld_ = false;
 };
 
 } // namespace active

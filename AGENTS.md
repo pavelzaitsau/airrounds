@@ -3,7 +3,7 @@
 ## Scope and acceptable use
 
 AirRounds is a personal, defensive Wi-Fi security tool for the author's
-noncommercial research. The author runs it only on networks the author owns or
+personal research. The author runs it only on networks the author owns or
 has written permission to test. It is not offered for use by anyone else. The
 default build is receive-only and adds no transmit, deauthentication, or
 decryption path. A separate, opt-in build adds the active mode, which transmits a

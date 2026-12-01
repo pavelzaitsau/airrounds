@@ -322,6 +322,30 @@ private:
         return command(cmdFlashEnd, data, sizeof(data), 0, shortTimeoutMs);
     }
 
+    // The original ESP32 ROM returns the MD5 as 32 ASCII hex characters; compare them directly.
+    static bool md5MatchesAscii(const uint8_t* digest, const char* expected) {
+        for(size_t index = 0; index < 32; ++index) {
+            if(detail::lowerHex(static_cast<char>(digest[index])) !=
+               detail::lowerHex(expected[index])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The ESP32-S2 and later return the MD5 as 16 raw bytes; render each nibble before comparing.
+    static bool md5MatchesRaw(const uint8_t* digest, const char* expected) {
+        static const char hex[] = "0123456789abcdef";
+        for(size_t index = 0; index < 16; ++index) {
+            const unsigned byte = digest[index];
+            if(hex[(byte >> 4U) & 0x0FU] != detail::lowerHex(expected[index * 2]) ||
+               hex[byte & 0x0FU] != detail::lowerHex(expected[index * 2 + 1])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool verifyMd5(uint32_t offset, uint32_t size, const char* expected) {
         report(FlashStage::verify, 0, 0);
         uint8_t data[16];
@@ -358,25 +382,10 @@ private:
             // ESP32-S2 and later. Frames too short to hold a digest are the status-only ack: the ack
             // carries no error here (the write already succeeded block by block), so read the next.
             if(payload >= 34) {
-                for(size_t index = 0; index < 32; ++index) {
-                    if(detail::lowerHex(static_cast<char>(response_[8 + index])) !=
-                       detail::lowerHex(expected[index])) {
-                        return false;
-                    }
-                }
-                return true;
+                return md5MatchesAscii(response_ + 8, expected);
             }
             if(payload >= 18) {
-                static const char hex[] = "0123456789abcdef";
-                for(size_t index = 0; index < 16; ++index) {
-                    if(hex[(response_[8 + index] >> 4U) & 0x0FU] !=
-                           detail::lowerHex(expected[index * 2]) ||
-                       hex[response_[8 + index] & 0x0FU] !=
-                           detail::lowerHex(expected[index * 2 + 1])) {
-                        return false;
-                    }
-                }
-                return true;
+                return md5MatchesRaw(response_ + 8, expected);
             }
             // Status-only ack: a non-zero status byte is a real failure; otherwise keep reading.
             if(payload >= 2 && response_[8] != 0) {

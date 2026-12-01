@@ -431,7 +431,8 @@ void testWriterEapolGate(const std::string& directory) {
     constexpr uint8_t dataAndManagement = storage::dataFrames | storage::managementFrames;
 
     Chain mixed;
-    mixed.frames.emplace_back(beacon.begin(), beacon.end()); // A broadcast beacon passes both gates.
+    mixed.frames.emplace_back(beacon.begin(),
+                              beacon.end()); // A broadcast beacon passes both gates.
     std::vector<uint8_t> nonEapolData(40, 0);
     nonEapolData[0] = 0x08; // A data frame without the EAPOL ethertype.
     mixed.frames.emplace_back(nonEapolData.begin(), nonEapolData.end());

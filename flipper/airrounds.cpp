@@ -254,6 +254,12 @@ const char* actionLabel(Action action) {
         return "Results";
     case Action::last:
         return "Last result";
+    case Action::testBoard:
+        return "Retry";
+    case Action::flashBoard:
+        return "Retry";
+    case Action::flashConfirm:
+        return "Flash";
     default:
         return nullptr;
     }
@@ -294,6 +300,9 @@ constexpr size_t captureModeItem = 1;
 constexpr size_t flashBoardItem = 2;
 constexpr size_t testBoardItem = 3;
 constexpr size_t aboutItem = scanMenuSize - 1;
+// The manual home always lists the first entry, Access points, Last result, and Flash board
+// hardware. Only three rows fit the 64 px screen, so the list scrolls like the other long lists.
+constexpr size_t manualMenuRows = 4;
 
 size_t topRow(size_t focus, size_t visible = visibleNetworkRows) {
     return focus < visible ? 0 : focus - visible + 1;
@@ -486,9 +495,9 @@ void showStatus(Frame& frame, const App& app) {
         frame.row("AirRounds firmware");
     } else if(app.page == Page::board && !flipper::sessionBusy(client.state())) {
         title(frame, canStart(app) ? "Ready" : boardIssue(app));
-        frame.row(
-            client.supportsRounds() || app.profile.size() < 2 ? "Press Back for menu" :
-                                                                "Use newer board firmware");
+        if(!(client.supportsRounds() || app.profile.size() < 2)) {
+            frame.row("Use newer board firmware");
+        }
     } else if(app.restarted && !flipper::sessionBusy(client.state())) {
         title(frame, "Devboard restarted");
         frame.row("Check board SD");
@@ -532,7 +541,6 @@ void showStatus(Frame& frame, const App& app) {
         }
     } else if(client.state() == State::idle) {
         title(frame, readyToStart(app) ? "Ready" : boardIssue(app));
-        frame.row("Press Back for menu");
     } else {
         showOutcome(frame, currentRun(app), roundMode(app));
     }
@@ -570,50 +578,45 @@ void showHome(Frame& frame, const App& app) {
     if(app.restarted || (unconfirmedStart(app) && app.client.link() != Link::ready)) {
         first = HomeEntry::status;
     }
+    const char* firstLabel = "Session status";
+    Action firstAction = Action::status;
     switch(first) {
     case HomeEntry::status:
-        frame.row("Session status");
+        firstLabel = "Session status";
+        firstAction = Action::status;
         break;
     case HomeEntry::setup:
-        frame.row("Set up points");
+        firstLabel = "Set up points";
+        firstAction = Action::points;
         break;
     case HomeEntry::start:
-        frame.row("Start session");
+        firstLabel = "Start session";
+        firstAction = Action::review;
         break;
     case HomeEntry::board:
-        frame.row("Board status");
+        firstLabel = "Board status";
+        firstAction = Action::board;
         break;
     }
-    frame.row("Access points");
-    frame.row("Last result");
     // Recovery: a failed flash leaves the Devboard in the ROM serial loader, so it stops answering
     // the handshake and supportsScan() turns false, which hides the full menu's "Flash board
     // hardware". Keep a flash entry here so a board that is down can still be reflashed; the flasher
     // force-enters the ROM loader over EN/IO0 itself, and the active-image attestation still gates.
-    frame.row("Flash board hardware");
-    frame.selected = static_cast<int>(app.focus);
-    Action action = Action::last;
-    if(app.focus == 0) {
-        switch(first) {
-        case HomeEntry::status:
-            action = Action::status;
-            break;
-        case HomeEntry::setup:
-            action = Action::points;
-            break;
-        case HomeEntry::start:
-            action = Action::review;
-            break;
-        case HomeEntry::board:
-            action = Action::board;
-            break;
-        }
-    } else if(app.focus == 1) {
-        action = Action::points;
-    } else if(app.focus == 3) {
-        action = Action::flashBoard;
+    const char* const items[manualMenuRows] = {
+        firstLabel, "Access points", "Last result", "Flash board hardware"};
+    const Action actions[manualMenuRows] = {
+        firstAction, Action::points, Action::last, Action::flashBoard};
+    // A board that drops scan support (a failed flash leaves it in the ROM loader) can hand this
+    // branch a focus left over from the longer scan menu, so clamp it before indexing.
+    const size_t focus = app.focus < manualMenuRows ? app.focus : manualMenuRows - 1;
+    const size_t top = topRow(focus);
+    frame.scrollUp = top > 0;
+    frame.scrollDown = top + visibleNetworkRows < manualMenuRows;
+    frame.selected = static_cast<int>(focus - top);
+    for(size_t row = top; row < manualMenuRows && row < top + visibleNetworkRows; ++row) {
+        frame.row(items[row]);
     }
-    frame.binding = {action, app.focus, {}};
+    frame.binding = {actions[focus], focus, {}};
 }
 
 void profileAction(Frame& frame, const App& app, const char* pageTitle, Action action) {
@@ -630,9 +633,6 @@ void showScan(Frame& frame, const App& app) {
     if(app.scanStarted && app.client.scanState() == uart::ScanState::running) {
         title(frame, app.scanCancel ? "Canceling..." : "Scanning...");
         frame.row("Listening for networks");
-        if(!app.scanCancel) {
-            frame.row("Back to cancel");
-        }
         return;
     }
     title(frame, app.scanCancel ? "Cancel failed" : "Scan failed");
@@ -977,7 +977,6 @@ void showFlash(Frame& frame, const App& app) {
         title(frame, "Active TX image");
         frame.row("Transmits deauth.");
         frame.row("Own network only.");
-        snprintf(frame.hint, sizeof(frame.hint), "%s", "OK to flash");
         frame.binding = {Action::flashConfirm, 0, {}};
         return;
     case FlashPhase::flashing: {
@@ -1007,7 +1006,6 @@ void showFlash(Frame& frame, const App& app) {
         if(app.flashError == FlashError::sync) {
             frame.row("Hold BOOT, tap RESET");
         }
-        snprintf(frame.hint, sizeof(frame.hint), "%s", "OK to retry");
         frame.binding = {Action::flashBoard, 0, {}};
         return;
     case FlashPhase::idle:
@@ -1028,7 +1026,6 @@ void showTestBoard(Frame& frame, const App& app) {
         return;
     case flipper::SelfTestRun::failed:
         frame.row("No response");
-        snprintf(frame.hint, sizeof(frame.hint), "%s", "Press OK to retry");
         frame.binding = {Action::testBoard, 0, {}};
         return;
     case flipper::SelfTestRun::idle:
@@ -1042,7 +1039,6 @@ void showTestBoard(Frame& frame, const App& app) {
     for(size_t index = 0; index < 4; ++index) {
         frame.row(names[index], checkText(checks[index]));
     }
-    snprintf(frame.hint, sizeof(frame.hint), "%s", "OK to run again");
     frame.binding = {Action::testBoard, 0, {}};
 }
 
@@ -1625,8 +1621,15 @@ bool input(InputEvent* event, void* context) {
                 count = flipper::reportSize(app.selectedReport);
             } else if(app.page == Page::home && app.client.supportsScan()) {
                 count = scanMenuSize;
+            } else if(app.page == Page::home) {
+                count = manualMenuRows;
             }
             if(count != 0) {
+                // A shrinking list (the scan menu losing scan support, say) can leave focus past
+                // the last row; pull it onto the last row before stepping so the step lands right.
+                if(app.focus >= count) {
+                    app.focus = count - 1;
+                }
                 app.focus = (app.focus + (event->key == InputKeyDown ? 1U : count - 1U)) % count;
             }
             if(app.page == Page::networks) {

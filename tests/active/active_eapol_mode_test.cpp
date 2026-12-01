@@ -77,12 +77,12 @@ std::vector<uint8_t> handshake(int message, const uint8_t peer[6],
 std::vector<uint8_t> beacon(const uint8_t apBssid[6], uint8_t channel,
                             const std::vector<uint8_t>& ssid = {'A', 'P'}) {
     const uint8_t broadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-    std::vector<uint8_t> frame(36, 0); // 24-byte header plus the 12 fixed beacon fields.
+    std::vector<uint8_t> frame(36, 0);           // 24-byte header plus the 12 fixed beacon fields.
     frame[0] = 0x80;                             // Beacon, no DS bits, not protected.
     std::memcpy(frame.data() + 4, broadcast, 6); // Addr1: destination, broadcast.
     std::memcpy(frame.data() + 10, apBssid, 6);  // Addr2: source, the BSSID.
     std::memcpy(frame.data() + 16, apBssid, 6);  // Addr3: the BSSID.
-    frame.push_back(0);                                 // SSID element id.
+    frame.push_back(0);                          // SSID element id.
     frame.push_back(static_cast<uint8_t>(ssid.size())); // SSID length.
     frame.insert(frame.end(), ssid.begin(), ssid.end());
     frame.push_back(1); // Supported Rates element id.
@@ -328,8 +328,8 @@ void testBeaconRetention() {
         const auto m2 = handshake(2, client);
         assert(mode.onFrame(m2.data(), m2.size(), 6, 1000));
         assert(mode.recordCount() == 2);
-        assert(mode.record(0).frame[0] == 0x80);                      // Beacon first.
-        assert(mode.record(1).size == m2.size());                     // Handshake after.
+        assert(mode.record(0).frame[0] == 0x80);  // Beacon first.
+        assert(mode.record(1).size == m2.size()); // Handshake after.
     }
     // Only the first beacon is kept.
     {

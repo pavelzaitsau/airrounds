@@ -476,7 +476,7 @@ void addPoint(uint8_t suffix) {
 
 void nativeFlow(Board& board) {
     Board::redraw();
-    screen("AirRounds", "Set up points", "Access points", "Last result");
+    screen("AirRounds", "Set up points", "Access points", "Last result", "v");
     tap(InputKeyOk);
     tap(InputKeyOk);
     bssid(0);
@@ -490,7 +490,7 @@ void nativeFlow(Board& board) {
     addPoint(3);
     tap(InputKeyBack);
     board.advance(8);
-    screen("AirRounds", "Start session", "Access points", "Last result");
+    screen("AirRounds", "Start session", "Access points", "Last result", "v");
     tap(InputKeyOk);
     screen("Review session", "1 02:00:00:00:00:01", "Ch 1", "2 02:00:00:00:00:02", "Ch 2",
            "3 02:00:00:00:00:03", "Ch 2", "Start");
@@ -564,7 +564,7 @@ void scannedFlow() {
         tap(InputKeyUp);
         tap(InputKeyUp);
         tap(InputKeyOk);
-        screen("Scanning...", "Listening for networks", "Back to cancel");
+        screen("Scanning...", "Listening for networks");
         tap(InputKeyBack); // Request cancel before the start reply arrives.
         board.advance();
         screen("Canceling...", "Listening for networks");
@@ -605,7 +605,7 @@ void scannedFlow() {
         assert(!shows("Ch 11") && !shows("02:00:00:00:00:01"));
         const unsigned scans = board.scanner.scans;
         tap(InputKeyLeft);
-        screen("Scanning...", "Listening for networks", "Back to cancel");
+        screen("Scanning...", "Listening for networks");
         board.advance(60);
         assert(board.scanner.scans == scans + 1);
         screen("Beacons", "0/5 selected", "+ TELEPORT", "Saved", "[ ] Studio", "Not seen",
@@ -663,7 +663,7 @@ void scanCancelShowsCleanupError() {
         board.advance(8);
         tap(InputKeyOk);
         board.advance(8);
-        screen("Scanning...", "Listening for networks", "Back to cancel");
+        screen("Scanning...", "Listening for networks");
         tap(InputKeyBack);
         board.advance(15);
         screen("Cancel failed", "Check Devboard", "Scan");
@@ -741,7 +741,7 @@ void staleProfileIsNotOverwritten() {
     emu::disk.failRead = true;
     emu::scenario = [&] {
         Board::redraw();
-        screen("AirRounds", "Set up points", "Access points", "Last result");
+        screen("AirRounds", "Set up points", "Access points", "Last result", "v");
         tap(InputKeyOk);
         tap(InputKeyOk);
         bssid(7);
@@ -794,7 +794,7 @@ void rescanKeepsSelection() {
                "Start (2)");
         const unsigned scans = board.scanner.scans;
         tap(InputKeyLeft);
-        screen("Scanning...", "Listening for networks", "Back to cancel");
+        screen("Scanning...", "Listening for networks");
         board.advance(60);
         assert(board.scanner.scans == scans + 1);
         screen("Beacons", "2/5 selected", "[x] TELEPORT", "[ ] Studio", "[x] Guest", "v", "Scan",
@@ -813,7 +813,7 @@ void storeOnePoint() {
 
 void startOnePoint(Board& board) {
     board.advance(8);
-    screen("AirRounds", "Start session", "Access points", "Last result");
+    screen("AirRounds", "Start session", "Access points", "Last result", "v");
     tap(InputKeyOk);
     screen("Review session", "1 02:00:00:00:00:04", "Ch 6", "Start");
     tap(InputKeyOk);
@@ -847,7 +847,7 @@ void restartDuringSessionIsShown() {
         tap(InputKeyOk);
         screen("Devboard restarted", "Check board SD", "Last result");
         tap(InputKeyBack);
-        screen("AirRounds", "Start session", "Access points", "Last result");
+        screen("AirRounds", "Start session", "Access points", "Last result", "v");
         assert(board.receiver.visits == 2);
     };
     runApp();
@@ -884,7 +884,7 @@ void slowSaveKeepsTheLink() {
     emu::disk.syncMs = 1000;
     emu::scenario = [&] {
         board.advance(8);
-        screen("AirRounds", "Set up points", "Access points", "Last result");
+        screen("AirRounds", "Set up points", "Access points", "Last result", "v");
         tap(InputKeyOk);
         tap(InputKeyOk);
         bssid(7);
@@ -1114,7 +1114,7 @@ void editProfilePoints() {
     cardWith({});
     emu::scenario = [&] {
         board.advance(8);
-        screen("AirRounds", "Set up points", "Access points", "Last result");
+        screen("AirRounds", "Set up points", "Access points", "Last result", "v");
         tap(InputKeyOk);
         screen("Access points", "Add point");
         tap(InputKeyOk);
@@ -1230,7 +1230,7 @@ void editProfilePoints() {
         screen("Access points", "Point 1", "Ch 1", "Point 2", "Ch 1", "Add point");
         tap(InputKeyBack);
         board.advance(2);
-        screen("AirRounds", "Start session", "Access points", "Last result");
+        screen("AirRounds", "Start session", "Access points", "Last result", "v");
         tap(InputKeyOk);
         screen("Review session", "1 02:00:00:00:00:05", "Ch 1", "2 02:00:00:00:00:03", "Ch 1",
                "Start");
@@ -1266,7 +1266,7 @@ void singlePointResults() {
         tap(InputKeyBack);
         screen("SD write failed", "0 of 1 captured", "Check board SD", "Results");
         tap(InputKeyBack);
-        screen("AirRounds", "Start session", "Access points", "Last result");
+        screen("AirRounds", "Start session", "Access points", "Last result", "v");
 
         tap(InputKeyOk);
         tap(InputKeyOk);
@@ -1336,11 +1336,60 @@ void noResultYet() {
     cardWith({});
     emu::scenario = [&] {
         board.advance(8);
-        tap(InputKeyUp);
+        tap(InputKeyDown);
+        tap(InputKeyDown);
         tap(InputKeyOk);
         screen("No result available");
         assert(!shows("Results"));
         tap(InputKeyBack);
+        exitApp();
+    };
+    runApp();
+}
+
+// The manual home lists four items but fits three, so the last one, Flash board hardware, is only
+// reachable once the list scrolls. Walk down to it and confirm it shows before it opens.
+void manualHomeScrollsToFlash() {
+    Board board;
+    cardWith({});
+    emu::scenario = [&] {
+        board.advance(8);
+        screen("AirRounds", "Set up points", "Access points", "Last result", "v");
+        tap(InputKeyDown);
+        tap(InputKeyDown);
+        tap(InputKeyDown);
+        screen("AirRounds", "Access points", "Last result", "Flash board hardware", "^");
+        tap(InputKeyOk);
+        screen("No image", "Install the release", "to apps_data/airrounds");
+        tap(InputKeyBack);
+        exitApp();
+    };
+    runApp();
+}
+
+// A scan board gives the home five entries; losing scan support drops it to four. Focus parked on
+// the longer menu must not index past the shorter one, and the next step must land on the right
+// row.
+void manualHomeAfterScanLoss() {
+    Board scan(false, true);
+    cardWith({});
+    emu::scenario = [&] {
+        scan.advance(8);
+        tap(InputKeyUp); // About, the last scan-menu entry (focus 4).
+        screen("AirRounds", "Capture mode", "Flash board hardware", "Test board", "About", "^");
+        scan.restart(0x0fedcba987654321ULL, false);
+        scan.advance(30);
+        // Stale focus 4 is clamped to the last manual-home row.
+        screen("AirRounds", "Access points", "Last result", "Flash board hardware", "^");
+        // Steps to the first row, not past it. Checked by layout: the highlight box must sit on
+        // "Set up points". Without the clamp the step lands on "Access points" instead.
+        tap(InputKeyDown);
+        layout("Pb 4,11 AirRounds\n"
+               "box 1,18 125x14\n"
+               "Sw 5,28 Set up points\n"
+               "Sb 5,44 Access points\n"
+               "Sb 5,60 Last result\n"
+               "Sb 123,49 v\n");
         exitApp();
     };
     runApp();
@@ -1374,7 +1423,7 @@ void scanHomeReopensSession() {
         tap(InputKeyBack);
         screen("AirRounds", "Scan area", "Capture mode", "Flash board hardware", "Test board", "v");
         tap(InputKeyOk);
-        screen("Scanning...", "Listening for networks", "Back to cancel");
+        screen("Scanning...", "Listening for networks");
     };
     runApp();
 }
@@ -1537,7 +1586,7 @@ void failedRescanKeepsTheList() {
         tap(InputKeyOk);
         board.scanner.fails = true;
         tap(InputKeyLeft);
-        screen("Scanning...", "Listening for networks", "Back to cancel");
+        screen("Scanning...", "Listening for networks");
         board.advance(20);
         screen("Scan failed", "Check Devboard", "Scan");
         tap(InputKeyBack);
@@ -1557,7 +1606,7 @@ void failedRescanKeepsTheList() {
         board.advance(20);
         board.scanner.fails = false;
         tap(InputKeyOk);
-        screen("Scanning...", "Listening for networks", "Back to cancel");
+        screen("Scanning...", "Listening for networks");
         board.advance(60);
         screen("Beacons", "1/5 selected", "[x] TELEPORT", "[ ] Studio", "[ ] Guest", "v", "Scan",
                "Start (1)");
@@ -1606,7 +1655,7 @@ void heldChoiceAfterLinkChange() {
         emu::serialEvent(FuriHalSerialRxEventFrameError);
         board.advance(2);
         release(InputKeyOk);
-        screen("AirRounds", "Board status", "Access points", "Last result");
+        screen("AirRounds", "Board status", "Access points", "Last result", "v");
         tap(InputKeyOk);
         screen("Access points", "Point 1", "Ch 6", "Add point");
     };
@@ -1659,11 +1708,12 @@ void uartHeldByAnotherApp() {
     emu::serialBusy = true;
     emu::scenario = [&] {
         board.advance(8);
-        screen("AirRounds", "Board status", "Access points", "Last result");
+        screen("AirRounds", "Board status", "Access points", "Last result", "v");
         tap(InputKeyOk);
         screen("UART unavailable", "Close other UART apps");
         tap(InputKeyBack);
-        tap(InputKeyUp);
+        tap(InputKeyDown);
+        tap(InputKeyDown);
         tap(InputKeyOk);
         screen("No result available");
         tap(InputKeyBack);
@@ -1685,11 +1735,12 @@ void incompatibleBoard() {
     };
     emu::scenario = [&] {
         board.advance(8);
-        screen("AirRounds", "Board status", "Access points", "Last result");
+        screen("AirRounds", "Board status", "Access points", "Last result", "v");
         tap(InputKeyOk);
         screen("Update Devboard", "AirRounds firmware");
         tap(InputKeyBack);
-        tap(InputKeyUp);
+        tap(InputKeyDown);
+        tap(InputKeyDown);
         tap(InputKeyOk);
         screen("No result available");
     };
@@ -1709,7 +1760,7 @@ void lostStartReply() {
         board.advance(20);
         screen("Link lost", "Session may run", "Check cable");
         tap(InputKeyBack);
-        screen("AirRounds", "Session status", "Access points", "Last result");
+        screen("AirRounds", "Session status", "Access points", "Last result", "v");
         tap(InputKeyOk);
         board.online = true;
         for (unsigned turn = 0; turn < 20 && !shows("Checking status"); ++turn) {
@@ -1717,7 +1768,7 @@ void lostStartReply() {
         }
         screen("Checking status", "Command unconfirmed");
         board.advance(10);
-        screen("Ready", "Press Back for menu");
+        screen("Ready");
         assert(board.receiver.visits == 0);
         board.goOffline();
         screen("Devboard offline", "Check cable");
@@ -1728,9 +1779,9 @@ void lostStartReply() {
         // No command was in flight this time.
         screen("Checking status", "Waiting for board");
         board.advance(20);
-        screen("Ready", "Press Back for menu");
+        screen("Ready");
         tap(InputKeyBack);
-        screen("AirRounds", "Start session", "Access points", "Last result");
+        screen("AirRounds", "Start session", "Access points", "Last result", "v");
     };
     runApp();
 }
@@ -1744,14 +1795,14 @@ void boardScreenAfterOpening() {
                                    : std::initializer_list<uint8_t>{4, 5, 6});
             emu::scenario = [&] {
                 Board::redraw();
-                screen("AirRounds", "Board status", "Access points", "Last result");
+                screen("AirRounds", "Board status", "Access points", "Last result", "v");
                 tap(InputKeyOk);
                 screen("Checking status", "Waiting for board");
                 board.advance(8);
                 if (legacy && points > 1) {
                     screen("Update Devboard", "Use newer board firmware");
                 } else {
-                    screen("Ready", "Press Back for menu");
+                    screen("Ready");
                 }
             };
             runApp();
@@ -1776,9 +1827,9 @@ void lastSessionNumber() {
         board.advance(10);
         screen("Review session", "1 02:00:00:00:00:04", "Ch 6", "Board unavailable");
         tap(InputKeyBack);
-        screen("AirRounds", "Board status", "Access points", "Last result");
+        screen("AirRounds", "Board status", "Access points", "Last result", "v");
         tap(InputKeyOk);
-        screen("Board unavailable", "Press Back for menu");
+        screen("Board unavailable");
     };
     runApp();
 }
@@ -1808,7 +1859,7 @@ void legacyBoardKeepsTheAddress() {
         tap(InputKeyBack);
         tap(InputKeyBack);
         tap(InputKeyBack);
-        screen("AirRounds", "Start session", "Access points", "Last result");
+        screen("AirRounds", "Start session", "Access points", "Last result", "v");
 
         // Another client starts a single visit. The old reply names no point.
         board.otherClient("0000000000000005 00000002 start 020000000009 0b");
@@ -1871,7 +1922,8 @@ void screenLayouts() {
                "box 1,18 125x14\n"
                "Sw 5,28 Start session\n"
                "Sb 5,44 Access points\n"
-               "Sb 5,60 Last result\n");
+               "Sb 5,60 Last result\n"
+               "Sb 123,49 v\n");
         tap(InputKeyDown);
         tap(InputKeyOk);
         layout("Pb 4,11 Access points\n"
@@ -2223,7 +2275,7 @@ void freshReadIdsEachRun() {
         cardWith({});
         emu::scenario = [&] {
             board.advance(8);
-            screen("AirRounds", "Set up points", "Access points", "Last result");
+            screen("AirRounds", "Set up points", "Access points", "Last result", "v");
             exitApp();
         };
         runApp(run == 0 ? 0x12 : 0x34);
@@ -2247,7 +2299,7 @@ void openingShowsDeauthSessionOnce() {
             board.advance(8);
             screen("Observing", "Point 1 / Ch 6", "Stop");
             tap(InputKeyBack);
-            screen("AirRounds", "Session status", "Access points", "Last result");
+            screen("AirRounds", "Session status", "Access points", "Last result", "v");
             tap(InputKeyOk);
             screen("Observing", "Point 1 / Ch 6", "Stop");
             tap(InputKeyBack);
@@ -2279,7 +2331,7 @@ void openingShowsDeauthSessionOnce() {
             Board::redraw();
             tap(InputKeyDown);
             board.advance(8);
-            screen("AirRounds", "Session status", "Access points", "Last result");
+            screen("AirRounds", "Session status", "Access points", "Last result", "v");
             exitApp();
         };
         runApp();
@@ -2290,10 +2342,10 @@ void openingShowsDeauthSessionOnce() {
         cardWith({4});
         emu::scenario = [&] {
             board.advance(8);
-            screen("AirRounds", "Start session", "Access points", "Last result");
+            screen("AirRounds", "Start session", "Access points", "Last result", "v");
             board.otherClient("0000000000000005 00000001 round 020000000009 06");
             board.advance(10);
-            screen("AirRounds", "Session status", "Access points", "Last result");
+            screen("AirRounds", "Session status", "Access points", "Last result", "v");
             exitApp();
         };
         runApp();
@@ -2309,9 +2361,9 @@ void backWhileStarting() {
         tap(InputKeyOk);
         screen("Starting...", "Waiting for board");
         tap(InputKeyBack);
-        screen("AirRounds", "Session status", "Access points", "Last result");
+        screen("AirRounds", "Session status", "Access points", "Last result", "v");
         board.advance();
-        screen("AirRounds", "Session status", "Access points", "Last result");
+        screen("AirRounds", "Session status", "Access points", "Last result", "v");
         tap(InputKeyOk);
         screen("Observing", "Point 1 / Ch 6", "Stop");
     };
@@ -2337,7 +2389,7 @@ void rejectedCommands() {
             board.advance(10);
             screen("Start rejected", "Session status updated", "Refresh");
             tap(InputKeyBack);
-            screen("AirRounds", "Start session", "Access points", "Last result");
+            screen("AirRounds", "Start session", "Access points", "Last result", "v");
             tap(InputKeyOk);
             tap(InputKeyOk);
             board.advance();
@@ -2426,7 +2478,7 @@ void scanRestart() {
         board.advance(30);
         board.comeBack();
         // The board can start a round from the list. The empty manual profile does not matter.
-        screen("Ready", "Press Back for menu");
+        screen("Ready");
         tap(InputKeyBack);
         tap(InputKeyRight);
         board.advance(10);
@@ -2926,9 +2978,9 @@ void okTiming() {
         // A long Back works as Back.
         press(InputKeyBack);
         board.advance(6);
-        screen("AirRounds", "Start session", "Access points", "Last result");
+        screen("AirRounds", "Start session", "Access points", "Last result", "v");
         release(InputKeyBack);
-        screen("AirRounds", "Start session", "Access points", "Last result");
+        screen("AirRounds", "Start session", "Access points", "Last result", "v");
         tap(InputKeyOk);
 
         // OK held across status ticks still starts.
@@ -2990,7 +3042,8 @@ void resultsReturnToTheirScreen() {
         board.advance(10);
         screen("Observing", "Point 1 / Ch 6", "Stop");
         tap(InputKeyBack);
-        tap(InputKeyUp);
+        tap(InputKeyDown);
+        tap(InputKeyDown);
         tap(InputKeyOk);
         screen("Session ended", "1 of 1 captured", "Results");
         // Last result keeps the finished session while another one runs.
@@ -3073,8 +3126,9 @@ void boardFirmwareChanges() {
         scan.restart(0x0fedcba987654321ULL, false);
         scan.advance(30);
         tap(InputKeyBack);
-        screen("AirRounds", "Set up points", "Access points", "Last result");
-        tap(InputKeyUp);
+        screen("AirRounds", "Set up points", "Access points", "Last result", "v");
+        tap(InputKeyDown);
+        tap(InputKeyDown);
         tap(InputKeyOk);
         tap(InputKeyOk);
         screen("Results", "Point 1", "Captured");
@@ -3088,7 +3142,7 @@ void repliesSplitAcrossTicks() {
     board.chunk = 60;
     emu::scenario = [&] {
         board.advance(16);
-        screen("AirRounds", "Start session", "Access points", "Last result");
+        screen("AirRounds", "Start session", "Access points", "Last result", "v");
         tap(InputKeyOk);
         tap(InputKeyOk);
         board.advance(4);
@@ -3274,7 +3328,7 @@ void testBoardSelfTest() {
         screen("Test board", "Testing...");
         board.advance(10);
         screen("Test board", "microSD", "Pass", "Radio", "Fail", "Receive", "Blocked", "Write",
-               "Pass", "OK to run again");
+               "Pass", "Retry");
         assert(board.receiver.selfTests == 1);
         tap(InputKeyOk); // Run again.
         screen("Test board", "Testing...");
@@ -3322,7 +3376,7 @@ void cardGateBlocksScan() {
         screen("Test board", "Testing...");
         board.advance(10);
         screen("Test board", "microSD", "Fail", "Radio", "Pass", "Receive", "Pass", "Write",
-               "Blocked", "OK to run again");
+               "Blocked", "Retry");
     };
     runApp();
 }
@@ -3408,12 +3462,12 @@ void flashActiveNeedsAttestation() {
         tap(InputKeyDown);
         tap(InputKeyDown);
         tap(InputKeyOk);
-        screen("Active TX image", "Transmits deauth.", "Own network only.", "OK to flash");
+        screen("Active TX image", "Transmits deauth.", "Own network only.", "Flash");
         tap(InputKeyOk);
         screen("Flashing...", "Entering loader", "Block 0 / 1");
         emu::flashFinish = true;
         board.advance();
-        screen("Flash failed", "No board response", "Hold BOOT, tap RESET", "OK to retry");
+        screen("Flash failed", "No board response", "Hold BOOT, tap RESET", "Retry");
     };
     runApp();
 }
@@ -3433,17 +3487,19 @@ int main() {
         board.oldResult();
         emu::scenario = [&] {
             Board::redraw();
-            tap(InputKeyUp);
+            tap(InputKeyDown);
+            tap(InputKeyDown);
             tap(InputKeyOk);
             screen("Checking status", "Waiting for board");
             board.advance(8);
             screen("Session ended", "0 of 1 captured", "Results");
             tap(InputKeyBack);
-            screen("AirRounds", "Board status", "Access points", "Last result");
+            screen("AirRounds", "Board status", "Access points", "Last result", "v");
             tap(InputKeyOk);
             screen("Update Devboard", "Use newer board firmware");
             tap(InputKeyBack);
-            tap(InputKeyUp);
+            tap(InputKeyDown);
+            tap(InputKeyDown);
             tap(InputKeyOk);
             screen("Session ended", "0 of 1 captured", "Results");
         };
@@ -3471,6 +3527,8 @@ int main() {
     singlePointResults();
     radioFailureSkipsLaterPoints();
     noResultYet();
+    manualHomeScrollsToFlash();
+    manualHomeAfterScanLoss();
     scanHomeReopensSession();
     beaconLabels();
     beaconStatusNotes();

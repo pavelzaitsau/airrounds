@@ -108,9 +108,7 @@ public:
     // The retained beacon is record 0, ahead of the EAPOL chain, so hcxpcapngtool reads the SSID
     // before the handshake. Reception stops before the save iterates these, so the non-atomic
     // beacon members are safe to read here (same contract EapolMode relies on for its frames).
-    size_t recordCount() const override {
-        return (beaconHeld_ ? 1U : 0U) + eapol_.recordCount();
-    }
+    size_t recordCount() const override { return (beaconHeld_ ? 1U : 0U) + eapol_.recordCount(); }
     storage::PcapRecord record(size_t index) const override {
         if (beaconHeld_) {
             if (index == 0) {
@@ -206,7 +204,8 @@ private:
     uint64_t lastFrameUs_ = 0;
     uint64_t nextBurstUs_ = 0;
     // The target's beacon, written as record 0 of the handshake file so the SSID travels with it.
-    // Written in onFrame (receive lock), read in record() after reception stops; never both at once.
+    // Written in onFrame (receive lock), read in record() after reception stops; never both at
+    // once.
     uint8_t beaconFrame_[session::maxBeaconSize]{};
     uint16_t beaconSize_ = 0;
     uint32_t beaconTs_ = 0;

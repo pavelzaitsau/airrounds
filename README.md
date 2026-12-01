@@ -14,10 +14,10 @@ A separate, opt-in build will add an active mode that transmits a targeted
 deauthentication frame to force a handshake. It is not built yet. See
 [active operation](docs/acceptable-use.md#active-operation).
 
-AirRounds is a personal project for the author's own noncommercial security
-research. The author runs it only on networks the author owns or has written
-permission to test. The author does not offer it as a product or for use by
-anyone else. The current version is v0.2.
+AirRounds is a personal project for the author's own security research. The
+author runs it only on networks the author owns or has written permission to
+test. The author does not offer it as a product or for use by anyone else. The
+current version is v0.2.
 
 | Component | Language | Directory |
 | --- | --- | --- |
@@ -48,8 +48,10 @@ without authorization can be a crime.
 
 ## License
 
-AirRounds is licensed under the
-[PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use is not
-permitted. The license permits more than the intended use;
-[acceptable use](docs/acceptable-use.md) states the intended use and its limits.
-The components that [NOTICE](NOTICE) lists keep their own licenses.
+AirRounds is free software under the
+[GNU General Public License, version 3.0 only](LICENSE) (`GPL-3.0-only`), the
+same license as the Flipper Zero firmware and SDK. You may use, study, share, and
+modify it, including for commercial purposes; a distributed derivative work stays
+under GPL-3.0-only and ships its source. [Acceptable use](docs/acceptable-use.md)
+states the scope the author built the tool for. The components that
+[NOTICE](NOTICE) lists keep their own licenses.

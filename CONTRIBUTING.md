@@ -13,10 +13,10 @@ When you open a pull request, you license every change in it to the project
 under MIT-0. The MIT-0 text is in [LICENSES/MIT-0.txt](LICENSES/MIT-0.txt), with
 your name as the copyright holder.
 
-MIT-0 lets the copyright holder ship your change under the project license, the
-PolyForm Noncommercial License 1.0.0, and under any other license later, such as
-a commercial or an open-source one. Without that grant, one contribution under
-other terms blocks every later change of license.
+MIT-0 lets the copyright holder ship your change under the project license,
+GPL-3.0-only, and under any other license later, such as a commercial or a
+different open-source one. Without that grant, one contribution under other terms
+blocks every later change of license.
 
 The SPDX identifier at the top of a source file names the license under which
 the project distributes that file. It does not name the license of your

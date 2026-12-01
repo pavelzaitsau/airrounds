@@ -1,8 +1,8 @@
 AirRounds
 Copyright 2026 Pavel Zaitsau
 
-AirRounds is licensed under the PolyForm Noncommercial License 1.0.0. See the
-LICENSE file.
+AirRounds is licensed under the GNU General Public License, version 3.0 only
+(GPL-3.0-only). See the LICENSE file.
 
 AirRounds includes components developed by third parties, or released under
 other terms, as listed below. These licenses apply only to the listed
@@ -54,8 +54,8 @@ Files:   .agents/skills/<skill>/
 
 The repository tracks these skills under .agents/skills/ as development
 tooling. Each skill directory carries its own LICENSE.txt with the MIT-0 text.
-MIT-0 applies to those directories instead of the PolyForm Noncommercial
-License, with one exception below.
+MIT-0 applies to those directories instead of GPL-3.0-only, with one exception
+below.
 
 The demo-video skill can download and run third-party voice models. The models
 are not included in this repository. Their owners ask a repository that uses

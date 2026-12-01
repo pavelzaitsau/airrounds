@@ -1,6 +1,6 @@
 # AirRounds acceptable use and licensing
 
-AirRounds is a personal, defensive Wi-Fi security tool for noncommercial
+AirRounds is a personal, defensive Wi-Fi security tool for the author's own
 research. Its author uses it to assess the security of networks the author owns
 or has written permission to test. The author also measures the risk that
 attacker-class tools pose to those networks. AirRounds is not offered for use by
@@ -11,10 +11,11 @@ In this document, the author is the copyright holder that [NOTICE](../NOTICE)
 names. The operator is whoever runs a session: the author, or anyone else
 outside the intended use.
 
-AirRounds is licensed under the PolyForm Noncommercial License 1.0.0. The full
-license text is in [LICENSE](../LICENSE), and the third-party components and
+AirRounds is free software under the GNU General Public License, version 3.0
+only (`GPL-3.0-only`), the same license as the Flipper Zero firmware and SDK. The
+full license text is in [LICENSE](../LICENSE), and the third-party components and
 their licenses are in [NOTICE](../NOTICE). The [Licensing](#licensing) section
-states what the noncommercial restriction covers.
+states what the license requires of a distributor.
 
 Read this before you build, flash, or run AirRounds. The operator carries full
 responsibility for every session.
@@ -97,14 +98,15 @@ location, stays prohibited.
 
 ## Intended operator
 
-The author is the intended operator. The author runs AirRounds for personal,
-noncommercial research only, on a network the author owns or holds written,
-time-bounded permission from its owner to test. Anyone else who runs AirRounds
-does so outside its intended use. The same rules then bind them. They carry full
-responsibility for every session. This policy does not provide for use by an
-organization, including a noncommercial one. A paid assessment, a client
-engagement, or any other commercial use is prohibited by this policy, and for an
-individual it is also outside the license; see [Licensing](#licensing).
+The author is the intended operator. The author runs AirRounds for personal
+research only, on a network the author owns or holds written, time-bounded
+permission from its owner to test. Anyone else who runs AirRounds does so outside
+its intended use. The same rules then bind them. They carry full responsibility
+for every session. This policy provides for the author's own research only. It
+does not offer AirRounds as a product, a service, or a paid assessment, and the
+author supports no such use. The GPL-3.0 license permits these uses; this policy
+is the author's statement of purpose, not a condition on the license. See
+[Licensing](#licensing).
 
 The repository grants no permission to any third party to run AirRounds against
 any network. Possession of the source or a built image is not authorization.
@@ -166,7 +168,6 @@ the hardware would technically allow them.
   location, or to track a device or a person.
 - Moving a capture to a device or service the operator does not control. See
   [Data handling](#data-handling).
-- Any commercial use, including paid security assessments.
 
 ## Technical safeguards
 
@@ -281,10 +282,12 @@ the deauthentication burst.
 ### Reuse
 
 The active mode is clean-room original work. pwnagotchi and esp32-marauder
-implement the same technique under GPL-3.0, which the project cannot copy; see
-[adding third-party code](#adding-third-party-code). A deauthentication frame is a
-fixed structure defined by the IEEE 802.11 standard, so the mode is written from
-the standard, not from a third-party implementation.
+implement the same technique under GPL-3.0. AirRounds is GPL-3.0-only, so copying
+their code would be license-compatible, but the project keeps its code
+relicensable through MIT-0 contributions, and copied GPL-3.0 code could not be
+relicensed; see [adding third-party code](#adding-third-party-code). A
+deauthentication frame is a fixed structure defined by the IEEE 802.11 standard,
+so the mode is written from the standard, not from a third-party implementation.
 
 ## Data handling
 
@@ -311,55 +314,54 @@ When the law and this policy disagree, the stricter rule wins.
 
 ## Licensing
 
-AirRounds is released under the PolyForm Noncommercial License 1.0.0. The
-license lets you use, study, modify, and share it for any noncommercial purpose,
-and it also permits use by the noncommercial organizations it lists, such as
-charities and educational institutions. This policy is narrower: it provides for
-the author's own research only. Commercial use is not permitted, except for the
-components that [NOTICE](../NOTICE) lists under their own terms.
+AirRounds is released under the GNU General Public License, version 3.0 only
+(`GPL-3.0-only`), the same license as the Flipper Zero firmware and SDK. The
+license lets anyone use, study, modify, and share it, including for commercial
+purposes. A distributed derivative work stays under GPL-3.0-only and ships its
+complete source. This use policy is narrower than the license: it provides for
+the author's own research and grants no one authorization to test any network.
+The policy does not add conditions to the license.
 
 This document is not legal advice. For a commercially important decision, have a
 lawyer confirm it.
 
 | File | Owns |
 | --- | --- |
-| [LICENSE](../LICENSE) | The full PolyForm Noncommercial License 1.0.0 text and the required notice |
+| [LICENSE](../LICENSE) | The full GPL-3.0-only license text |
 | [NOTICE](../NOTICE) | Every third-party or separately licensed component, its source, its license, and the full license text or the path of a tracked copy |
 | [CONTRIBUTING](../CONTRIBUTING.md) | The license under which the project accepts contributions |
-| This document | The use policy and the limits of the noncommercial restriction |
+| This document | The use policy and the scope the author built the tool for |
 
-Keep the required notice with every copy you distribute:
+Keep the license text and the copyright notices with every copy you distribute.
 
-```text
-Required Notice: Copyright 2026 Pavel Zaitsau
-```
+### What the license covers
 
-### What the noncommercial restriction covers
+GPL-3.0-only applies to the original AirRounds code. It does not override the
+license of a component listed in [NOTICE](../NOTICE). Each such component keeps
+its own license.
 
-The PolyForm Noncommercial restriction applies to the original AirRounds code.
-It does not override the license of a component listed in [NOTICE](../NOTICE).
-Each such component keeps its own license.
+GPL-3.0 is a strong copyleft license. A work that combines with AirRounds code
+and is distributed must be licensed under GPL-3.0-only as a whole, and its
+complete source must be available.
 
-The PolyForm license does not stop the copyright holder from offering AirRounds
-under other terms later, such as a commercial or an open-source license. To keep
-that option, external contributions come in under MIT-0; see
-[CONTRIBUTING](../CONTRIBUTING.md).
+The copyright holder can still offer AirRounds under other terms later, such as a
+commercial or a different open-source license. To keep that option, external
+contributions come in under MIT-0; see [CONTRIBUTING](../CONTRIBUTING.md). An
+MIT-0 contribution can be relicensed; a GPL-3.0 contribution could not.
 
-PolyForm Noncommercial is not an OSI-approved open-source license. It carries a
-field-of-use restriction, so AirRounds does not qualify as open source, and some
-directories and package indexes reject it.
+GPL-3.0-only is an OSI-approved open-source license.
 
 ### Distribution
 
-The project distributes source code only. It publishes no built Flipper app
-(`.fap`) and no built firmware image (`.bin`). The author builds both for
-personal use.
+The author distributes source code only and publishes no built Flipper app
+(`.fap`) or firmware image (`.bin`). The author builds both for personal use.
 
 A build links platform code under other licenses: the Flipper Zero firmware SDK
-(GPL-3.0), Arduino-ESP32 (LGPL-2.1), and ESP-IDF (Apache-2.0). The source
-repository does not contain that code. Do not publish a built image. Publishing
-one needs a separate license review first, because the image combines AirRounds
-code with that platform code.
+(GPL-3.0-only), Arduino-ESP32 (LGPL-2.1), and ESP-IDF (Apache-2.0). Each is
+compatible with GPL-3.0-only, so a built image can be distributed as a whole
+under GPL-3.0-only. The source repository does not contain that platform code.
+Anyone who distributes a built image also provides its complete corresponding
+source, as GPL-3.0 requires.
 
 ### Adding third-party code
 
@@ -368,14 +370,14 @@ app, the Mac tools, or the tests. The development skills under `.agents/skills/`
 are separate tooling with their own licenses, listed in [NOTICE](../NOTICE), and
 are never combined with AirRounds code.
 
-AirRounds can take third-party code under a permissive license, such as MIT,
-BSD, or Apache-2.0. A permissive license allows redistribution inside a project
-with more restrictive terms, so the noncommercial restriction stays valid for the
-AirRounds code around it.
+AirRounds can take third-party code under any GPL-3.0-compatible license, such as
+MIT, BSD, Apache-2.0, LGPL, or GPL-3.0 itself.
 
-Do not add code under GPL or another strong copyleft license. GPL-3.0 section 10
-forbids any further restriction on a derivative work. GPL code makes the
-noncommercial restriction impossible for the whole program it is combined into.
+Prefer a permissive license (MIT, BSD, Apache-2.0). Permissive code can be
+relicensed with the rest of AirRounds later; copyleft code (GPL, LGPL) cannot.
+Adding copyleft code gives up the author's option to relicense AirRounds under
+other terms, so add it only as a deliberate decision recorded in the pull
+request.
 
 When you add permissive third-party code, do all of the following in the same
 change:
@@ -390,9 +392,9 @@ change:
    [NOTICE](../NOTICE).
 
 A file that mixes upstream code with original AirRounds code is a mixed-license
-file. The upstream lines keep their license. Your new lines are under PolyForm
-Noncommercial. Marking such a file with the upstream license alone licenses your
-additions under that license, which defeats the noncommercial restriction.
+file. The upstream lines keep their license. Your new lines are under
+GPL-3.0-only. Marking such a file with the upstream license alone mislabels the
+license of your additions.
 
 ### SPDX identifiers
 
@@ -401,6 +403,6 @@ identifier yet; the root [LICENSE](../LICENSE) covers them.
 
 | File | Identifier |
 | --- | --- |
-| Original AirRounds code | `SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0` |
+| Original AirRounds code | `SPDX-License-Identifier: GPL-3.0-only` |
 | Unmodified third-party code | The upstream identifier, for example `SPDX-License-Identifier: MIT`, with the upstream copyright line |
-| Third-party code with AirRounds changes | Both identifiers, for example `SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0`, with the upstream copyright line and a header that says which lines are under which license |
+| Third-party code with AirRounds changes | Both identifiers, for example `SPDX-License-Identifier: MIT AND GPL-3.0-only`, with the upstream copyright line and a header that says which lines are under which license |

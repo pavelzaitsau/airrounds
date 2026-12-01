@@ -5,8 +5,6 @@ sourcecode:
     commit_sha: 4db1d522fe90031c52aa9ea230004a09a3b8c147
     subdir: flipper
 
-short_description: Passive, receive-only Wi-Fi capture for the ESP32-S2 Devboard.
-
 description: "@docs/README.md"
 
 changelog: |

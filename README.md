@@ -17,7 +17,7 @@ frame. It is restricted and not built into the default image. See
 AirRounds is free software under GPL-3.0-only (see [License](#license)), written
 for the author's own security research. The author, and anyone else who runs it,
 does so only on networks they own or have written permission to test. The
-current version is v0.3.
+current version is v0.4.
 
 | Component | Language | Directory |
 | --- | --- | --- |

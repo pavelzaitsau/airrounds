@@ -8,6 +8,9 @@ sourcecode:
 description: "@docs/README.md"
 
 changelog: |
+  ## 0.4
+  - No change on the device. The release tightens the build's quality checks.
+
   ## 0.3
   - Save a round to the Flipper microSD card when the Devboard has no card.
   - Relicense under GPL-3.0-only.

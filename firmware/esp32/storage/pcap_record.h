@@ -115,9 +115,12 @@ inline size_t pcapFileSize(const RecordSource& records) {
 namespace detail {
 
 constexpr size_t recordBlockSize = 256;
-using RecordCapture = PcapCapture<1, recordBlockSize>;
+// The board card path writes records through a PcapCapture over SdFile.
+template <typename File = SdFile> using RecordCapture = PcapCapture<1, recordBlockSize, File>;
 
-inline bool drainRecordBlock(RecordCapture& capture) {
+// The record framing drives any capture sink that answers enqueue()/drainOne(): the SD PcapCapture,
+// or the RAM capture a Flipper-destination round builds in memory (ram_capture.h).
+template <typename Capture> bool drainRecordBlock(Capture& capture) {
     auto result = capture.drainOne();
     while (result == WriteStatus::partial) {
         result = capture.drainOne();
@@ -125,11 +128,11 @@ inline bool drainRecordBlock(RecordCapture& capture) {
     return result == WriteStatus::complete;
 }
 
-inline bool enqueueBlock(RecordCapture& capture, const uint8_t* data, size_t size) {
+template <typename Capture> bool enqueueBlock(Capture& capture, const uint8_t* data, size_t size) {
     return capture.enqueue(data, size) == EnqueueStatus::queued && drainRecordBlock(capture);
 }
 
-inline bool enqueueRecord(RecordCapture& capture, const PcapRecord& record) {
+template <typename Capture> bool enqueueRecord(Capture& capture, const PcapRecord& record) {
     uint8_t header[pcapRecordHeaderSize]{};
     writeLittle(header, record.timestampUs / 1000000U);
     writeLittle(header + 4, record.timestampUs % 1000000U);
@@ -150,7 +153,7 @@ inline bool enqueueRecord(RecordCapture& capture, const PcapRecord& record) {
     return true;
 }
 
-inline bool enqueueRecords(RecordCapture& capture, const RecordSource& records) {
+template <typename Capture> bool enqueueRecords(Capture& capture, const RecordSource& records) {
     // Classic PCAP 2.4 with raw IEEE 802.11 records and microsecond timestamps.
     uint8_t header[pcapFileHeaderSize]{0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4};
     writeLittle(header + 16, pcapSnapLength);
@@ -200,12 +203,13 @@ inline bool recordsAllowed(const RecordSource& records, uint8_t allowedTypes) {
 // Saves the records as one sealed PCAP and verifies the closed file. Every capture mode saves
 // through this writer with the frame types it declared, so a mode cannot save a frame type it
 // was not admitted for: the writer refuses the whole set before it creates the file.
-inline RecordReceipt writePcapRecords(const char* path, const RecordSource& records,
-                                      uint8_t allowedTypes) {
+template <typename File = SdFile>
+RecordReceipt writePcapRecords(const char* path, const RecordSource& records,
+                               uint8_t allowedTypes) {
     if (path == nullptr || !detail::recordsAllowed(records, allowedTypes)) {
         return {false, 0, 0};
     }
-    detail::RecordCapture capture(path);
+    detail::RecordCapture<File> capture(path);
     const bool saved = capture.open() && detail::enqueueRecords(capture, records) &&
                        capture.finish() == CaptureState::saved;
     return {saved, capture.bytesAccepted(), capture.overflowCount()};
@@ -221,9 +225,10 @@ private:
     PcapRecord record_;
 };
 
-inline RecordReceipt writePcapRecord(const char* path, const uint8_t* frame, size_t size,
-                                     uint32_t timestampUs, uint8_t allowedTypes) {
-    return writePcapRecords(path, SingleRecord({frame, size, timestampUs}), allowedTypes);
+template <typename File = SdFile>
+RecordReceipt writePcapRecord(const char* path, const uint8_t* frame, size_t size,
+                              uint32_t timestampUs, uint8_t allowedTypes) {
+    return writePcapRecords<File>(path, SingleRecord({frame, size, timestampUs}), allowedTypes);
 }
 
 } // namespace storage

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "../../firmware/esp32/storage/pcap_format.h"
 #include "../../firmware/esp32/uart/capture_path.h"
 #include "../../firmware/esp32/uart/uart_protocol.h"
 #include "../../flipper/profile_storage.h"
@@ -53,11 +54,50 @@ public:
     }
     bool observationDone() const override { return observed; }
     bool stopReception() override { return true; }
-    void beginSave(const CaptureId& id) override { saves.push_back(id); }
+    void selectDestination(uint8_t value) override { dest = value; }
+    void beginSave(const CaptureId& id) override {
+        saves.push_back(id);
+        // A Flipper-destination round stages the capture in RAM; the outcome stays none until the
+        // Flipper acks the pull, as the real board does.
+        if (dest == captureDestFlipper && flipperCaptureSupported && !pcap.empty()) {
+            staged = true;
+        }
+    }
     Outcome saveResult() const override { return outcome; }
+    bool captureStaged() const override { return staged; }
+    uint32_t stagedCaptureSize() const override { return static_cast<uint32_t>(pcap.size()); }
+    uint32_t stagedCaptureCrc() const override { return captureCrc; }
+    size_t readStagedCapture(uint32_t offset, uint8_t* out, size_t max) const override {
+        if (offset >= pcap.size()) {
+            return 0;
+        }
+        const size_t remaining = pcap.size() - offset;
+        const size_t count = remaining < max ? remaining : max;
+        std::memcpy(out, pcap.data() + offset, count);
+        return count;
+    }
+    void dropStagedCapture() override { staged = false; }
+    void ackCapture(bool ok) override {
+        staged = false;
+        outcome = ok ? Outcome::saved : Outcome::storage_error;
+    }
+
+    // Stage a minimal valid little-endian pcap whose CRC the board would seal, so a faithful pull
+    // verifies on the Flipper and a corrupted one does not.
+    void stageValidPcap() {
+        const uint8_t bytes[] = {0xd4, 0xc3, 0xb2, 0xa1, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00,
+                                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x69, 0x00,
+                                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+                                 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef};
+        pcap.assign(bytes, bytes + sizeof(bytes));
+        airrounds::storage::pcap::Crc32 checksum;
+        checksum.update(pcap.data(), pcap.size());
+        captureCrc = checksum.value();
+    }
     bool supportsJournal() const override { return journalSupported; }
     JournalState journalState() const override { return journal; }
     bool supportsSelfTest() const override { return selfTestSupported; }
+    bool supportsFlipperCapture() const override { return flipperCaptureSupported; }
     bool cardMounted() override { return cardMounted_; }
     SelfTest runSelfTest() override {
         ++selfTests;
@@ -65,6 +105,11 @@ public:
     }
 
     bool selfTestSupported = false;
+    bool flipperCaptureSupported = false;
+    uint8_t dest = captureDestBoard;
+    bool staged = false;
+    std::vector<uint8_t> pcap;
+    uint32_t captureCrc = 0;
     bool cardMounted_ = true;
     SelfTest selfTestResult{};
     unsigned selfTests = 0;
@@ -140,8 +185,12 @@ public:
         for (size_t i = 0; i < turns; ++i) {
             emu::clockMs += emu::dispatcher->tickPeriod;
             protocol_->poll();
-            // With a chunk size, a reply can arrive across several ticks.
-            const size_t count = chunk != 0 && chunk < inbound_.size() ? chunk : inbound_.size();
+            // With a chunk size, a reply can arrive across several ticks. While the board mounts
+            // its card, every reply waits, as the real board serves one request at a time.
+            const bool mounting = emu::clockMs < mountedAt_;
+            const size_t count = mounting                                ? 0
+                                 : chunk != 0 && chunk < inbound_.size() ? chunk
+                                                                         : inbound_.size();
             for (size_t byte = 0; byte < count; ++byte) {
                 emu::serialEvent(FuriHalSerialRxEventData, static_cast<uint8_t>(inbound_[byte]));
             }
@@ -177,11 +226,13 @@ public:
         boot_ = boot;
         protocol_.reset(new Protocol(receiver, boot, scan ? &scanner : nullptr));
         inbound_.clear();
+        mountedAt_ = 0;
     }
 
     void disconnect() {
         online = false;
         inbound_.clear();
+        mountedAt_ = 0;
     }
 
     // A reply is on its way to Flipper.
@@ -245,6 +296,9 @@ public:
     Scanner scanner;
     bool online = true;
     size_t chunk = 0;
+    // The time a card read takes on the board, in ms. The board mounts its microSD inline; with no
+    // card, the mount on the bench Devboard fails after about 1050 ms.
+    uint32_t cardMountMs = 0;
     // Every byte that Flipper sent, including bytes lost while offline.
     std::string sent;
     // Change each reply line on its way to Flipper.
@@ -262,6 +316,9 @@ private:
                 if (rewrite) {
                     rewrite(wire);
                 }
+                if (cardMountMs != 0 && wire.find(" card ") != std::string::npos) {
+                    mountedAt_ = emu::clockMs + cardMountMs;
+                }
                 inbound_ += wire;
             }
         }
@@ -270,6 +327,7 @@ private:
     std::unique_ptr<Protocol> protocol_;
     uint64_t boot_ = 0x123456789abcdef0ULL;
     std::string inbound_;
+    uint32_t mountedAt_ = 0;
     bool scan_;
     bool legacy_;
 };
@@ -3381,6 +3439,137 @@ void cardGateBlocksScan() {
     runApp();
 }
 
+// A bit-7 board with no board card falls back to the Flipper microSD: Scan is not refused, because
+// the Flipper card can take the capture.
+void flipperCardTakesTheCapture() {
+    Board board(false, true);
+    cardWith({});
+    board.receiver.selfTestSupported = true;
+    board.receiver.flipperCaptureSupported = true;
+    board.receiver.cardMounted_ = false; // No board card; the Flipper card is present and writable.
+    emu::scenario = [&] {
+        board.advance(10);
+        screen("AirRounds", "Scan area", "Capture mode", "Flash board hardware", "Test board", "v");
+        tap(InputKeyOk);
+        screen("Scanning...", "Listening for networks");
+        board.advance(60);
+        tap(InputKeyOk);    // Select the first network.
+        tap(InputKeyRight); // Start.
+        board.advance(10);
+        assert(board.receiver.visits == 1);
+        assert(board.receiver.dest == captureDestFlipper);
+    };
+    runApp();
+}
+
+// The board card is preferred: a bit-7 board with its card mounted keeps the board destination,
+// and the start line carries no dest tail.
+void boardCardWinsOnABitSevenBoard() {
+    Board board(false, true);
+    cardWith({});
+    board.receiver.selfTestSupported = true;
+    board.receiver.flipperCaptureSupported = true;
+    board.receiver.cardMounted_ = true;
+    emu::scenario = [&] {
+        board.advance(10);
+        tap(InputKeyOk); // Scan area
+        board.advance(60);
+        tap(InputKeyOk);    // Select the first network.
+        tap(InputKeyRight); // Start.
+        board.advance(10);
+        assert(board.receiver.visits == 1);
+        assert(board.receiver.dest == captureDestBoard);
+    };
+    runApp();
+}
+
+// A full Flipper-destination round pulls the staged capture over capture_read, verifies the seal,
+// publishes the .pcap under captures/, acks the point saved, and writes the Flipper session
+// journal.
+void flipperCardCapturePullAndJournal() {
+    Board board(false, true);
+    cardWith({});
+    board.receiver.selfTestSupported = true;
+    board.receiver.flipperCaptureSupported = true;
+    board.receiver.cardMounted_ = false; // No board card; the Flipper card takes the capture.
+    board.receiver.stageValidPcap();
+    emu::scenario = [&] {
+        board.advance(10);
+        tap(InputKeyOk); // Scan area
+        board.advance(60);
+        tap(InputKeyOk);    // Select the first network.
+        tap(InputKeyRight); // Start.
+        board.advance(10);
+        assert(board.receiver.visits == 1);
+        board.receiver.observed = true;
+        const auto onDisk = [](const std::string& needle) {
+            for (const auto& entry : emu::disk.files) {
+                if (entry.first.find(needle) != std::string::npos) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (size_t turn = 0; turn < 120 && !onDisk("/captures/session-"); ++turn) {
+            board.advance();
+        }
+        assert(onDisk("/captures/visit-"));   // The capture is published.
+        assert(onDisk("/captures/session-")); // The Flipper journal is written.
+        assert(board.receiver.outcome == Outcome::saved);
+        // Neither staging file survives the publish.
+        assert(emu::disk.files.count(APP_DATA_PATH("captures/pull.part")) == 0);
+        assert(emu::disk.files.count(APP_DATA_PATH("captures/session.log.part")) == 0);
+    };
+    runApp();
+}
+
+// With no board card, the board answers the card read only after its microSD mount fails, about
+// 1050 ms on the bench. The client waits for that reply, so the round still selects the Flipper
+// card. A card read cut off at the plain 900 ms deadline left the card state unknown, and the
+// round went to the missing board card and ended in storage_error.
+void slowCardReadKeepsTheFlipperCard() {
+    Board board(false, true);
+    cardWith({});
+    board.cardMountMs = 1050;
+    board.receiver.selfTestSupported = true;
+    board.receiver.flipperCaptureSupported = true;
+    board.receiver.cardMounted_ = false;
+    board.receiver.stageValidPcap();
+    emu::scenario = [&] {
+        board.advance(40); // The hello and the slow card read.
+        tap(InputKeyOk);   // Scan area
+        board.advance(60);
+        tap(InputKeyOk);    // Select the first network.
+        tap(InputKeyRight); // Start.
+        board.advance(10);
+        assert(board.receiver.visits == 1);
+        assert(board.receiver.dest == captureDestFlipper);
+        board.receiver.observed = true;
+        for (size_t turn = 0; turn < 120 && board.receiver.outcome == Outcome::none; ++turn) {
+            board.advance();
+        }
+        assert(board.receiver.outcome == Outcome::saved);
+    };
+    runApp();
+}
+
+// Neither card present refuses Scan and Capture, even on a bit-7 board.
+void noCardAnywhereRefuses() {
+    Board board(false, true);
+    cardWith({});
+    emu::disk.failWriteOpen = true; // The Flipper card cannot take a write either.
+    board.receiver.selfTestSupported = true;
+    board.receiver.flipperCaptureSupported = true;
+    board.receiver.cardMounted_ = false;
+    emu::scenario = [&] {
+        board.advance(10);
+        screen("AirRounds", "Scan area", "Capture mode", "Flash board hardware", "Test board", "v");
+        tap(InputKeyOk);
+        screen("Insert SD card", "The board needs a", "microSD card for", "Scan and Capture.");
+    };
+    runApp();
+}
+
 void cardWithImage(const std::string& manifestJson, uint32_t imageSize) {
     emu::disk = Storage{};
     const auto write = [](const char* path, const void* data, size_t size) {
@@ -3577,6 +3766,11 @@ int main() {
     testBoardSelfTest();
     testBoardUnsupported();
     cardGateBlocksScan();
+    flipperCardTakesTheCapture();
+    boardCardWinsOnABitSevenBoard();
+    flipperCardCapturePullAndJournal();
+    slowCardReadKeepsTheFlipperCard();
+    noCardAnywhereRefuses();
     flashMissingImage();
     flashPassiveImage();
     flashActiveNeedsAttestation();

@@ -98,15 +98,16 @@ class LogTest(unittest.TestCase):
 
 
 class PullCheckTest(unittest.TestCase):
-    def write_round(self, folder, size=None, bssid=BSSID.hex(), extra=()):
+    def write_round(self, folder, size=None, bssid=BSSID.hex(), extra=(), state="complete",
+                    outcome="saved"):
         pcap = beacon_pcap()
         name = "visit-627b9756f0fa2128-00000003.pcap"
         (folder / name).write_bytes(pcap)
         (folder / "session-627b9756f0fa2128-00000003.log").write_text(
             "format=airrounds-session-flipper-v1 dest=flipper\n"
             "firmware=0.3 app=0.3 mode=00 protocol=01\n"
-            "boot=627b9756f0fa2128 session=00000003 state=complete outcome=saved points=1\n"
-            f"point=1 bssid={bssid} channel=13 outcome=saved "
+            f"boot=627b9756f0fa2128 session=00000003 state={state} outcome={outcome} points=1\n"
+            f"point=1 bssid={bssid} channel=13 outcome={outcome} "
             f"verified_file_size={size if size is not None else len(pcap)} pcap={name}\n")
         for leftover in extra:
             (folder / leftover).write_bytes(b"x")
@@ -127,6 +128,15 @@ class PullCheckTest(unittest.TestCase):
     def test_a_target_outside_the_allowlist_is_reported(self):
         problems = self.check(owned=set())
         self.assertTrue(any("not in owned-networks.txt" in p for p in problems))
+
+    def test_a_failed_round_is_reported(self):
+        problems = self.check(state="error", outcome="storage_error")
+        self.assertTrue(any("state=error" in p for p in problems))
+        self.assertTrue(any("storage_error" in p for p in problems))
+
+    def test_a_round_without_a_saved_point_is_reported(self):
+        problems = self.check(outcome="not_observed")
+        self.assertTrue(any("no saved point" in p for p in problems))
 
     def test_a_leftover_part_file_is_reported(self):
         self.assertTrue(any("unfinished" in p for p in self.check(extra=("pull.part",))))
@@ -158,6 +168,40 @@ class PortTest(unittest.TestCase):
             with self.assertRaisesRegex(flipper.DeviceError, "--port"):
                 flipper.find_port(None)
         self.assertEqual(flipper.find_port("/dev/x"), "/dev/x")
+
+
+class ScriptedCli(flipper.Flipper):
+    """A Flipper CLI that answers `storage read_chunks` as firmware 1.5.1 does, with no port."""
+
+    def __init__(self, content, chunk):  # pylint: disable=super-init-not-called
+        self.buffer = b""
+        self.in_rpc = False
+        self.replies = []
+        self.content = content
+        self.chunk = chunk
+        self.sent = 0
+
+    def _write(self, data):
+        if data.startswith(b"storage read_chunks"):
+            # The echo, the size, and the prompt for the first chunk.
+            self.replies.append(data.rstrip(b"\r") + b"\r\nSize: %d\r\nReady?\r\n" %
+                                len(self.content))
+        elif data == b"y":
+            part = self.content[self.sent:self.sent + self.chunk]
+            self.sent += len(part)
+            done = self.sent >= len(self.content)
+            self.replies.append(part + (flipper.PROMPT if done else b"Ready?\r\n"))
+
+    def _fill(self, timeout):
+        if self.replies:
+            self.buffer += self.replies.pop(0)
+
+
+class FileReadTest(unittest.TestCase):
+    def test_a_read_returns_the_file_bytes_unshifted(self):
+        content = beacon_pcap()
+        self.assertGreater(len(content), 64)  # More than one chunk.
+        self.assertEqual(ScriptedCli(content, 64).get("/ext/capture.pcap", 64), content)
 
 
 if __name__ == "__main__":

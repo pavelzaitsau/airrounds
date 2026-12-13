@@ -301,7 +301,9 @@ class Flipper:
         total = int(size_line.split(":", 1)[1])
         data = bytearray()
         while len(data) < total:
-            self._read_until(b"Ready?", 10)
+            # The CLI ends the prompt with a line break. Left in the buffer, it opened every
+            # chunk, and the next prompt search discarded that chunk's last two bytes.
+            self._read_until(b"Ready?\r\n", 10)
             self._write(b"y")
             data += self._read_exact(min(chunk, total - len(data)), 10)
         self._read_until(PROMPT, 5)
@@ -655,6 +657,12 @@ def check_pull(folder, owned):
         if str(len(points)) != header.get("points"):
             problems.append(f"{journal.name}: header says {header.get('points')} points, "
                             f"found {len(points)} point lines")
+        # A round the board failed (an err ack, a pull timeout, a radio fault) must not pass.
+        if header.get("state") == "error":
+            problems.append(f"{journal.name}: the round ended in state=error "
+                            f"(outcome={header.get('outcome')})")
+        if not any(point.get("outcome") == "saved" for point in points):
+            problems.append(f"{journal.name}: no saved point, so nothing was captured")
         for point in points:
             bssid = point.get("bssid", "")
             pretty = ":".join(bssid[i:i + 2] for i in range(0, len(bssid), 2))
@@ -663,6 +671,9 @@ def check_pull(folder, owned):
             if owned is not None and bssid not in owned:
                 problems.append(f"point {point.get('point')} targets {pretty}, which is not in "
                                 f"{ALLOWLIST.name}: stop and ask the author")
+            if point.get("outcome", "").endswith("_error"):
+                problems.append(f"{journal.name}: point {point.get('point')} ended in "
+                                f"{point.get('outcome')}")
             if point.get("outcome") != "saved":
                 continue
             pcap = folder / point.get("pcap", "-")

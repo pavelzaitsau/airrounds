@@ -2,8 +2,10 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include <unistd.h>
 
@@ -107,8 +109,34 @@ public:
     bool checkpointPending = false;
     Outcome result = Outcome::none;
     CaptureId saveId{};
+    bool supportsFlipperCapture() const override { return flipperCapture; }
+
+    bool captureStaged() const override { return staged; }
+    uint32_t stagedCaptureSize() const override {
+        return static_cast<uint32_t>(captureBytes.size());
+    }
+    uint32_t stagedCaptureCrc() const override { return captureCrc; }
+    size_t readStagedCapture(uint32_t offset, uint8_t* out, size_t max) const override {
+        if (offset >= captureBytes.size()) {
+            return 0;
+        }
+        const size_t remaining = captureBytes.size() - offset;
+        const size_t count = max < remaining ? max : remaining;
+        memcpy(out, captureBytes.data() + offset, count);
+        return count;
+    }
+    void dropStagedCapture() override { staged = false; }
+    void ackCapture(bool ok) override {
+        staged = false;
+        result = ok ? Outcome::saved : Outcome::storage_error;
+    }
+
     bool journal = false;
     JournalState journalStatus = JournalState::none;
+    bool flipperCapture = false;
+    bool staged = false;
+    std::vector<uint8_t> captureBytes;
+    uint32_t captureCrc = 0;
 };
 
 class Wire {
@@ -731,17 +759,18 @@ void framingDropsBadFrames() {
     wire.now += 100;
     EXPECT_REPLY(wire.send(status + "\n"), idleReply("8000000000000070", "ok"));
 
-    // The frame holds 143 bytes between the marker and the line feed.
+    // The frame holds frameCapacity - 1 bytes between the marker and the line feed.
     const std::string header = "01 123456789abcdef0 8000000000000073 00000000 status ";
-    const std::string longest = header + std::string(143 - header.size(), 'a');
-    assert(longest.size() == 143);
+    const std::string longest = header + std::string(frameCapacity - 1 - header.size(), 'a');
+    assert(longest.size() == frameCapacity - 1);
     EXPECT_REPLY(wire.send("@" + longest + "\n"), idleReply("8000000000000073", "bad_request"));
-    // One more byte drops the whole frame instead of parsing its first 143 bytes.
+    // One more byte drops the whole frame instead of parsing its first frameCapacity - 1 bytes.
     EXPECT_REPLY(wire.send("@" + longest + "a\n"), "");
     EXPECT_REPLY(wire.send("@" + longest + "a\n" + status + "\n"),
                  idleReply("8000000000000070", "ok"));
     const std::string fullStatus = "01 123456789abcdef0 8000000000000074 00000000 status";
-    EXPECT_REPLY(wire.send("@" + fullStatus + std::string(143 - fullStatus.size(), ' ') + "x\n"),
+    EXPECT_REPLY(wire.send("@" + fullStatus +
+                           std::string(frameCapacity - 1 - fullStatus.size(), ' ') + "x\n"),
                  "");
     EXPECT_REPLY(wire.send("@xx\n" + status + "\n"), idleReply("8000000000000070", "ok"));
 }
@@ -1416,6 +1445,277 @@ void captureModeR5More() {
     }
 }
 
+// Feature bit 7 (0x80) marks a board that serves the Flipper-card capture pull. A backend that
+// supports it sets the bit in the hello features; a backend that does not leaves it clear.
+void flipperCaptureAdvertisesBitSeven() {
+    Wire wire;
+    wire.visit.flipperCapture = true;
+    EXPECT_CONTAINS(wire.send("@01 0000000000000000 8000000000000011 00000000 hello\n"),
+                    " 0000000000000000 83\n");
+    Wire plain;
+    EXPECT_CONTAINS(plain.send("@01 0000000000000000 8000000000000011 00000000 hello\n"),
+                    " 0000000000000000 03\n");
+}
+
+// The dest <0|1> tail picks the capture destination on a bit-7 board: 0 board, 1 Flipper. It
+// composes with mode in either order, each at most once; a duplicate, an unknown value, a dest with
+// no point, or a dest on a pre-bit-7 board is bad grammar. A retry that changes the destination
+// conflicts.
+void destinationFlag() {
+    {
+        // A pre-bit-7 board rejects the dest tail: the Flipper destination is unavailable.
+        TestScan scan;
+        Wire wire(boot, &scan);
+        EXPECT_CONTAINS(wire.command("0000000000000001 00000001 round 020000000001 06 dest 1"),
+                        " bad_request ");
+    }
+    {
+        // A single start accepts dest on a bit-7 board, with no scan needed.
+        Wire wire;
+        wire.visit.flipperCapture = true;
+        EXPECT_CONTAINS(wire.command("0000000000000001 00000001 start 020000000001 06 dest 1"),
+                        " ok 00000001 running none ");
+    }
+    {
+        // A round composes mode and dest in either order.
+        TestScan scanA;
+        Wire orderA(boot, &scanA);
+        orderA.visit.flipperCapture = true;
+        EXPECT_CONTAINS(
+            orderA.command("0000000000000001 00000001 round 020000000001 06 mode 01 dest 1"),
+            " ok 00000001 running none ");
+        TestScan scanB;
+        Wire orderB(boot, &scanB);
+        orderB.visit.flipperCapture = true;
+        EXPECT_CONTAINS(
+            orderB.command("0000000000000001 00000001 round 020000000001 06 dest 1 mode 01"),
+            " ok 00000001 running none ");
+    }
+    {
+        // round_status_mode on a bit-7 board inserts dest 1 after mode, before aps, for a
+        // Flipper-destination round, and the client parses it.
+        TestScan scan;
+        Wire wire(boot, &scan);
+        wire.visit.flipperCapture = true;
+        EXPECT_CONTAINS(wire.command("0000000000000001 00000001 round 020000000001 06 dest 1"),
+                        " ok 00000001 running none ");
+        const std::string status = wire.command("8000000000000002 00000001 round_status_mode");
+        EXPECT_REPLY(status, "!01 123456789abcdef0 8000000000000002 00000001 ok 00000001 running "
+                             "none 0000000000000001 bb interrupted 0 mode 00 dest 1 aps "
+                             "020000000001060\n");
+        Reply parsed;
+        assert(readReply(status.c_str(), parsed) && parsed.hasDest && parsed.dest == 1);
+    }
+    {
+        // A duplicate dest, an invalid value, and a dest with no point are bad grammar.
+        TestScan scan;
+        Wire wire(boot, &scan);
+        wire.visit.flipperCapture = true;
+        EXPECT_CONTAINS(
+            wire.command("0000000000000001 00000001 round 020000000001 06 dest 0 dest 1"),
+            " bad_request ");
+        EXPECT_CONTAINS(wire.command("0000000000000002 00000001 round 020000000001 06 dest 2"),
+                        " bad_request ");
+        EXPECT_CONTAINS(wire.command("0000000000000003 00000001 round dest 1"), " bad_request ");
+    }
+    {
+        // A retry that changes the destination conflicts; the same destination is ok.
+        TestScan scan;
+        Wire wire(boot, &scan);
+        wire.visit.flipperCapture = true;
+        EXPECT_CONTAINS(wire.command("0000000000000010 00000001 round 020000000001 06 dest 1"),
+                        " ok 00000001 running none ");
+        EXPECT_CONTAINS(wire.command("0000000000000011 00000001 round 020000000001 06 dest 0"),
+                        " conflict ");
+        EXPECT_CONTAINS(wire.command("0000000000000012 00000001 round 020000000001 06 dest 1"),
+                        " ok 00000001 running ");
+    }
+}
+
+// capture_read serves the staged capture in 64-byte chunks, then the seal once the offset reaches
+// the end. The offset is 4 hex digits; the chunk is hex bytes; the seal is size and CRC, 8 hex
+// each.
+void captureReadServesTheStagedPcap() {
+    Wire wire;
+    wire.visit.flipperCapture = true;
+    wire.visit.captureBytes.resize(70);
+    for (size_t index = 0; index < wire.visit.captureBytes.size(); ++index) {
+        wire.visit.captureBytes[index] = static_cast<uint8_t>(index);
+    }
+    wire.visit.captureCrc = 0xdeadbeefU;
+    wire.visit.staged = true;
+    wire.command("0000000000000001 00000001 start 020000000001 06 dest 1");
+    EXPECT_CONTAINS(wire.command("0000000000000002 00000001 stop"), "finalizing none");
+
+    const auto first = wire.command("8000000000000003 00000001 capture_read 0000");
+    EXPECT_CONTAINS(first, " ok ");
+    EXPECT_CONTAINS(first, " capture 0000 000102030405");
+    // The first chunk is 64 raw bytes: 128 hex chars ending in the byte at index 63 (0x3f).
+    EXPECT_CONTAINS(first, "3d3e3f\n");
+
+    const auto second = wire.command("8000000000000004 00000001 capture_read 0040");
+    EXPECT_CONTAINS(second, " capture 0040 404142434445\n");
+
+    const auto seal = wire.command("8000000000000005 00000001 capture_read 0046");
+    EXPECT_CONTAINS(seal, " capture_seal 00000046 deadbeef\n");
+}
+
+void flipperReplyBudget() {
+    // The bit-7 budget: a five-point Flipper-destination round adds dest 1, the longest marker
+    // set a round_status_mode reply can carry. It must still fit, or finishReply drops it and
+    // the reconnected Flipper never resumes the pull.
+    TestScan scan;
+    Wire wire(boot, &scan);
+    wire.visit.journal = true;
+    wire.visit.journalStatus = JournalState::failed;
+    wire.visit.flipperCapture = true;
+    EXPECT_CONTAINS(wire.command("0000000000000001 00000001 round 020000000001 01 020000000002 06 "
+                                 "020000000003 0b 020000000004 01 020000000005 06 mode 01 dest 1"),
+                    " running ");
+    const auto full = wire.command("8000000000000002 00000001 round_status_mode");
+    assert(!full.empty() && full.size() < wireReplyCapacity);
+    assert(full.find(" interrupted 0 mode 01 dest 1 aps ") != std::string::npos);
+}
+
+void boardRoundCarriesNoDest() {
+    // A board round, and an idle board, carry no dest marker: an app without bit 7 reads aps
+    // right after mode, and any other field there would drop its link on every status poll.
+    TestScan scan;
+    Wire wire(boot, &scan);
+    wire.visit.flipperCapture = true;
+    const std::string idle = wire.command("8000000000000001 00000000 round_status_mode");
+    EXPECT_CONTAINS(idle, " mode 00 aps\n");
+    EXPECT_CONTAINS(wire.command("0000000000000002 00000001 round 020000000001 06"),
+                    " ok 00000001 running none ");
+    const std::string status = wire.command("8000000000000003 00000001 round_status_mode");
+    EXPECT_CONTAINS(status, " mode 00 aps 020000000001060\n");
+    Reply parsed;
+    assert(readReply(status.c_str(), parsed) && !parsed.hasDest);
+}
+
+// A finished Flipper-destination round drops the dest marker, so an app without bit 7 that polls
+// the board afterwards keeps its link instead of losing it until the board reboots.
+void finishedFlipperRoundDropsTheMarker() {
+    TestScan scan;
+    Wire wire(boot, &scan);
+    wire.visit.flipperCapture = true;
+    wire.visit.captureBytes.resize(24);
+    wire.visit.staged = true;
+    EXPECT_CONTAINS(wire.command("0000000000000001 00000001 round 020000000001 06 dest 1"),
+                    " running ");
+    wire.visit.done = true;
+    wire.protocol.poll();
+    EXPECT_CONTAINS(wire.command("8000000000000002 00000001 round_status_mode"), " dest 1 aps ");
+    EXPECT_CONTAINS(wire.command("0000000000000003 00000001 capture_ack 00 ok"), " complete ");
+    const std::string status = wire.command("8000000000000004 00000001 round_status_mode");
+    EXPECT_CONTAINS(status, " complete saved ");
+    assert(status.find(" dest ") == std::string::npos);
+}
+
+// Each capture_read through the protocol resets the 15 s idle deadline, so a pull that keeps
+// reading outlives it; a pull that stops reading fails the point with a storage error.
+void captureReadResetsTheIdleDeadline() {
+    Wire wire;
+    wire.visit.flipperCapture = true;
+    wire.visit.captureBytes.resize(70);
+    wire.visit.staged = true;
+    wire.command("0000000000000001 00000001 start 020000000001 06 dest 1");
+    EXPECT_CONTAINS(wire.command("0000000000000002 00000001 stop"), "finalizing none");
+    wire.visit.clockUs += 10000000;
+    EXPECT_CONTAINS(wire.command("8000000000000003 00000001 capture_read 0000"), " ok ");
+    // 20 s after the pull armed, but 10 s after the last read: still finalizing.
+    wire.visit.clockUs += 10000000;
+    wire.protocol.poll();
+    EXPECT_CONTAINS(wire.command("8000000000000004 00000001 capture_read 0040"), " ok ");
+    // 15 s without a read expires the pull.
+    wire.visit.clockUs += 15000000;
+    wire.protocol.poll();
+    EXPECT_CONTAINS(wire.command("8000000000000005 00000001 status"), " error storage_error ");
+    EXPECT_CONTAINS(wire.command("8000000000000006 00000001 capture_read 0000"), " bad_request ");
+}
+
+// capture_read is valid only for the active session once the round finalizes with a staged capture.
+void captureReadChecksItsPreconditions() {
+    {
+        // A board without bit 7 rejects capture_read with bad_request.
+        Wire wire;
+        wire.command("0000000000000001 00000001 start 020000000001 06");
+        EXPECT_CONTAINS(wire.command("8000000000000002 00000001 capture_read 0000"),
+                        " bad_request ");
+    }
+    {
+        // A board-destination round (dest 0) writes /sd, not the pull. Even a stray staged flag
+        // must not leak over capture_read, because the pull is never armed for a board destination.
+        Wire wire;
+        wire.visit.flipperCapture = true;
+        wire.visit.staged = true;
+        wire.command("0000000000000001 00000001 start 020000000001 06");
+        EXPECT_CONTAINS(wire.command("0000000000000002 00000001 stop"), "finalizing none");
+        EXPECT_CONTAINS(wire.command("8000000000000003 00000001 capture_read 0000"),
+                        " bad_request ");
+    }
+    Wire wire;
+    wire.visit.flipperCapture = true;
+    wire.visit.captureBytes.resize(8);
+    wire.visit.captureCrc = 1;
+    wire.visit.staged = true;
+    wire.command("0000000000000001 00000001 start 020000000001 06 dest 1");
+    // The wrong scope is unknown_session; a running round is busy.
+    EXPECT_CONTAINS(wire.command("8000000000000002 00000000 capture_read 0000"),
+                    " unknown_session ");
+    EXPECT_CONTAINS(wire.command("8000000000000003 00000001 capture_read 0000"), " busy ");
+    EXPECT_CONTAINS(wire.command("0000000000000004 00000001 stop"), "finalizing none");
+    EXPECT_CONTAINS(wire.command("8000000000000005 00000001 capture_read 0000"), " ok ");
+    // A malformed offset, and a dropped capture, are bad_request.
+    EXPECT_CONTAINS(wire.command("8000000000000006 00000001 capture_read zz"), " bad_request ");
+    wire.visit.staged = false;
+    EXPECT_CONTAINS(wire.command("8000000000000007 00000001 capture_read 0000"), " bad_request ");
+}
+
+// capture_ack resolves the pull: ok -> saved, and a retry of the same mutation returns the first
+// verdict after the round has transitioned.
+void captureAckResolvesTheRound() {
+    Wire wire;
+    wire.visit.flipperCapture = true;
+    wire.visit.captureBytes.resize(24);
+    wire.visit.staged = true;
+    wire.command("0000000000000001 00000001 start 020000000001 06 dest 1");
+    wire.visit.done = true;
+    wire.protocol.poll();
+    EXPECT_CONTAINS(wire.command("8000000000000002 00000000 status"), "finalizing none");
+
+    const auto acked = wire.command("0000000000000003 00000001 capture_ack 00 ok");
+    EXPECT_CONTAINS(acked, " ok 00000001 complete saved");
+    // The same mutation replays the cached ok even though the round is no longer finalizing.
+    EXPECT_REPLY(wire.command("0000000000000003 00000001 capture_ack 00 ok"), acked);
+}
+
+// capture_ack is valid only for the active session, the staged slot, and a known verdict.
+void captureAckChecksItsArguments() {
+    Wire wire;
+    wire.visit.flipperCapture = true;
+    wire.visit.captureBytes.resize(24);
+    wire.visit.staged = true;
+    wire.command("0000000000000001 00000001 start 020000000001 06 dest 1");
+    wire.visit.done = true;
+    wire.protocol.poll();
+    // Wrong scope, wrong slot, and an unknown verdict are all rejected without resolving the pull.
+    EXPECT_CONTAINS(wire.command("0000000000000002 00000000 capture_ack 00 ok"),
+                    " unknown_session ");
+    EXPECT_CONTAINS(wire.command("0000000000000003 00000001 capture_ack 01 ok"), " bad_request ");
+    EXPECT_CONTAINS(wire.command("0000000000000004 00000001 capture_ack 00 maybe"),
+                    " bad_request ");
+    // A pre-bit-7 board rejects capture_ack outright.
+    Wire plain;
+    plain.command("0000000000000001 00000001 start 020000000001 06");
+    plain.visit.done = true;
+    plain.protocol.poll();
+    EXPECT_CONTAINS(plain.command("0000000000000002 00000001 capture_ack 00 ok"), " bad_request ");
+    // err maps the point to storage_error and ends the round.
+    EXPECT_CONTAINS(wire.command("0000000000000005 00000001 capture_ack 00 err"),
+                    " error storage_error");
+}
+
 } // namespace
 
 int main() try {
@@ -1465,7 +1765,17 @@ int main() try {
     scanListNamesAHiddenRow();
     scanListAddRules();
     scanListReplacesTheFirstWeakestRow();
-    std::cout << "UART protocol: 44 groups passed\n";
+    flipperCaptureAdvertisesBitSeven();
+    destinationFlag();
+    captureReadServesTheStagedPcap();
+    captureReadResetsTheIdleDeadline();
+    flipperReplyBudget();
+    boardRoundCarriesNoDest();
+    finishedFlipperRoundDropsTheMarker();
+    captureReadChecksItsPreconditions();
+    captureAckResolvesTheRound();
+    captureAckChecksItsArguments();
+    std::cout << "UART protocol: 50 groups passed\n";
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return EXIT_FAILURE;

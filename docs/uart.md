@@ -12,7 +12,7 @@ Use 3.3 V logic and a common ground. Connect ESP32-S2 GPIO 43 (TX) to
 Flipper pin 14 (RX) and GPIO 44 (RX) to Flipper pin 13 (TX).
 
 Send ASCII frames with one space between fields and a line feed at the end.
-Requests begin with `@` and have up to 143 bytes between the marker and line
+Requests begin with `@` and have up to 151 bytes between the marker and line
 feed. A new `@` discards any partial request. The parser also discards
 a partial request if 100 ms or more pass between byte reads. Send a whole
 line in one write.
@@ -40,7 +40,7 @@ line feed. Replies to the original commands still fit in 127 bytes. Drop a reply
 | `code` | Result of the command. |
 | `state`, `result` | Current session state and overall result. |
 | `last_mutation` | Sixteen hex digits. The highest mutation request ID processed in this boot. |
-| `features` | Two hex digits. Bit 0 supports one passive visit. Bit 1 supports the round commands. Bit 2 supports the session journal status. Bit 3 supports scanning and five-point rounds. Bit 4 supports round interruption details. Bit 5 supports capture modes. Bit 6 supports the board self-test and microSD status. |
+| `features` | Two hex digits. Bit 0 supports one passive visit. Bit 1 supports the round commands. Bit 2 supports the session journal status. Bit 3 supports scanning and five-point rounds. Bit 4 supports round interruption details. Bit 5 supports capture modes. Bit 6 supports the board self-test and microSD status. Bit 7 supports the Flipper-card capture pull. |
 
 Use lowercase hex throughout. In a `hello` reply, the board sends its own
 version and boot ID. Other replies echo both fields from the request.
@@ -204,7 +204,9 @@ other field follows it. Firmware v0.1 is the first to answer this read, and no
 feature bit announces it. An older board answers `bad_request`.
 
 The Flipper app sends the read when **About** opens. After that, it sends it
-again once after every reconnect, before the first status read. The app shows
+again once after every reconnect, before the first status read. On a board that
+advertises feature bits 5 and 7, the app reads the version right after `hello`,
+so the Flipper session journal records it. The app shows
 **Unknown** for `bad_request` or another refusal, for a reply in another form,
 or for no reply within 900 ms, and keeps the link up in each case. The
 exceptions are `wrong_boot`, which drops the link, and `unsupported_version`,
@@ -305,7 +307,7 @@ reply buffer.
 
 The board exposes a self-test and a microSD probe behind feature bit 6. A board
 without bit 6 answers both commands with `bad_request`. The client reads the
-card before it starts a capture, and runs the self-test from the Test board
+card after each `hello`, and runs the self-test from the Test board
 screen. Both commands run outside a round: a running round or a scan answers
 `busy`.
 
@@ -320,3 +322,58 @@ receive probe, and a test PCAP write that the board reads back and then removes.
 A failed check blocks the checks that depend on it: a failed microSD mount
 reports the test PCAP write as `b`, and a failed radio init reports the receive
 probe as `b`. The self-test transmits nothing and leaves no capture on the card.
+
+Both commands mount the card inline, so their replies are slower than a plain
+read. With no card, the mount on the bench Devboard fails after about 1050 ms.
+The Flipper app therefore waits 3 s for a `card` reply and 4 s for a `selftest`
+reply, against 900 ms for other reads. An earlier app cut the `card` read off at
+900 ms. The card state then stayed unknown, the app kept the board destination,
+and a card-less round went to the board and ended in `storage_error`.
+
+The app reads the card after each `hello`. If the board answers that read
+`busy`, because a scan runs or a round is running or finalizing, the app reads
+the card again once a status reply shows the board idle. Start waits for that
+read, so a round cannot go to a card the app has not checked. A completed self-test
+replaces the card state with its microSD check: `p` marks the card present and
+`f` marks it absent. The destination of the next round then follows what
+**Test board** shows.
+
+## Flipper-card capture destination
+
+Behind feature bit 7, a round can save to the Flipper microSD instead of the
+board card, so one card between the two devices still captures a round. The
+board builds the sealed PCAP in RAM. The Flipper pulls it with `capture_read`,
+one chunk per request, and confirms the save with `capture_ack`. The board only
+replies; it never pushes capture bytes. The destination defaults to the board,
+so an older app and a round with no `dest` tail are unchanged.
+
+A board without bit 7 answers `bad_request` to a whole `start` or `round` line
+that carries a `dest` tail, and no round runs. The Flipper app therefore uses
+the Flipper destination only on a board that advertises bit 7 and bit 5. The
+pull follows the `dest` marker of `round_status_mode`, a bit-5 read, so the app
+treats a board with bit 7 and without bit 5 as a board without bit 7.
+
+| Item | Rule |
+| --- | --- |
+| Feature bit 7 (`80`) | The board serves the Flipper-card capture pull and accepts the `dest` tail. |
+| `dest <id>` | Optional tail on `start` and `round`, only with bit 7: `0` board, `1` Flipper, one hex digit. On `round` it composes with `mode <id>` in either order, each at most once. A duplicate tail, an unknown value, a `dest` with no point, or a `dest` on a board without bit 7 returns `bad_request`. |
+| Destination retry | A retry of the current session with a different destination returns `conflict`, as a changed target or mode does. |
+| Board card gate | A `dest 0` round keeps the microSD preflight behind feature bit 6. A `dest 1` round skips it, because the capture stays in RAM and the Flipper owns the card. |
+| `round_status_mode` marker | On a bit-7 board, `round_status_mode` inserts `dest 1` after `mode <id>` and before `aps`, only while a Flipper-destination round is `running` or `finalizing`. A board round, a finished round, and an idle board carry no marker, and the client reads a missing marker as the board destination. A marker on every reply would cut the link of an app without bit 7 on every poll, because that app reads `aps` right after `mode` and drops its link on any other field. A reconnected Flipper reads the marker to resume the pull. The longest reply, five points with `dest 1`, still fits the 240-byte reply buffer. |
+| `capture_read <offset>` | Read command with bit 7. Scope is the active session ID. The offset is four hex digits. Valid only while the round is `finalizing` with a staged Flipper capture. A wrong scope returns `unknown_session`. A scan or a running round returns `busy`. Any other refusal, such as a malformed offset or no staged capture, returns `bad_request`. |
+| `capture` reply | For an offset below the capture size, the OK reply appends `capture <offset> <data>`: the four-digit offset, then up to 64 bytes as up to 128 hex digits. The longest such reply is 237 bytes with the line feed. |
+| `capture_seal` reply | For an offset at or past the capture size, the OK reply appends `capture_seal <size> <crc>`, eight hex digits each: the capture size in bytes and its CRC-32. It carries no data. |
+| `capture_ack <slot> <ok\|err>` | Mutation with bit 7. Scope is the active session ID. The slot is two hex digits: `00` for a single-point round, `01` to `05` for the point of a multi-point round. A wrong scope returns `unknown_session`. A slot without a staged capture, or a malformed verdict, returns `bad_request`. A retry with the same request ID replays the first reply code, as for every mutation. |
+| Pull deadline | The board waits 15 s for the next valid `capture_read` and 30 s for the whole pull. When either expires, the board drops the capture and marks the point `storage_error`. The round ends in `error`, and the remaining points do not run. |
+
+The Flipper reads from offset `0000` and advances the offset by the bytes each
+`capture` reply carries. When the offset reaches the size, the reply is
+`capture_seal`. The Flipper checks the size and CRC-32, publishes the file, and
+sends `capture_ack`. After `ok`, the board marks the point `saved` and moves to
+the next point or ends the round. After `err`, the board marks the point
+`storage_error` and ends the round in `error`.
+
+A `dest 1` round skips the board `/sd` journal, so a card-less board never
+reports `journal failed` for its own card. The Flipper-side seal, its session
+journal, and the cleanup after a rejected `capture_ack` or a cut-off pull are in
+[T14 architecture](t14-architecture.md#flipper-app-destination-pull-and-the-seal).

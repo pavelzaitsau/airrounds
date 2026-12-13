@@ -61,6 +61,11 @@ The app writes every UART line it sends and receives to the Flipper log at level
 - The field after the four header fields of a reply is the result code: `ok` or an error.
 - `scan row=N` lines list the Beacons screen top to bottom after each scan. Row 0 is the top row.
   `[owned]` marks a row whose BSSID is in the allowlist.
+- `round dest=...` is logged when Capture is pressed and the mode list is known: `board`,
+  `flipper`, or `none` when the app refuses the round because no card can take the capture. The
+  board reports the destination only in `round_status_mode` replies of a running or finalizing
+  Flipper-destination round, as `dest 1`, and only on a board with the Flipper-card pull (feature
+  bit 7). Any other round carries no `dest` field.
 
 Record the log for a fixed time:
 
@@ -81,8 +86,8 @@ python3 tools/device/flipper.py press right --log 25
 
 The tool sends the last key and the `log` command in one USB write, so the log starts a few
 milliseconds after the key. The app handles the key in that gap. The log therefore misses the
-lines the app writes at the key itself, such as the first `uart tx` request, but it holds the
-board's reply to that request. To catch those lines, run
+lines the app writes at the key itself, such as the first `uart tx` request and `round dest=`, but
+it holds the board's reply to that request. To catch those lines, run
 `log --seconds 60` and ask the author to press the button on the Flipper.
 
 ## See the screen and press buttons
@@ -176,7 +181,9 @@ it. It exits 1 when any check fails. The check reads the session journal and ver
 - every target BSSID is in the allowlist;
 - every saved PCAP exists and its size matches the journal;
 - `tools/mac/check_pcap.py` accepts every PCAP;
-- no PCAP lacks a journal line and no `.part` file is left.
+- no PCAP lacks a journal line and no `.part` file is left;
+- no journal header reports `state=error`;
+- no point outcome ends in `_error`, and at least one point is `saved`.
 
 Delete the frames when the assessment ends, on the Mac and on the Flipper:
 
@@ -221,9 +228,9 @@ log examples, and a separate bench report.
 
 ## Known issues
 
-These issues are open. Record what you see and report it. Do not fix them during a bench run.
+Record what you see for an open issue and report it. Do not fix an issue during a bench run.
 
 | Symptom | What the log shows | Status |
 | --- | --- | --- |
-| A round without a microSD card ends in about 3 s with `SD error` and `Log failed` | `round_status` replies change from `finalizing none` to `error storage_error ... journal failed` | Open, December 13, 2026 |
+| A round without a microSD card ends in about 3 s with `SD error` and `Log failed` | `round_status` replies change from `finalizing none` to `error storage_error ... journal failed` | Fixed in T14 by the 3 s `card` read deadline; see [UART protocol](uart.md#board-self-test-and-microsd-status). The bench run of December 13, 2026 showed a card-less round with `dest 1`, the pull, `capture_ack 00 ok`, and `complete saved`. |
 | The Flipper app flasher ends with `Verify mismatch` after it writes all blocks | Not logged | Open. Flash with `flash_board.py` instead. |

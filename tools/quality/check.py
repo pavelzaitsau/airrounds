@@ -23,6 +23,9 @@ EMULATOR_TEST = ROOT / "tests/flipper/ui_emulator_test.cpp"
 SOURCES = sorted(source for source in (ROOT / "tests").glob("*/*_test.cpp")
                  if source != EMULATOR_TEST)
 INCLUDES = [f"-I{ROOT / 'firmware/esp32' / folder}" for folder in ("storage", "session", "uart")]
+# flipper_client_test drives the Flipper SessionClient, which includes <storage/storage.h>. On the
+# host the stub under tests/flipper stands in for the Flipper SDK's storage API.
+INCLUDES.append(f"-I{ROOT / 'tests/flipper'}")
 FLAGS = ["-std=c++11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-Wconversion",
          "-Wsign-conversion", "-Wshadow", "-pthread", *INCLUDES]
 # serial_readback_test interposes close() through dlsym; glibc before 2.34 keeps it in libdl.

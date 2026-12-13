@@ -45,8 +45,15 @@ or control.
 ## Saved frames
 
 The firmware writes the frames a round accepts to the microSD card of the
-Devboard, as a PCAP file next to a session journal. This is how the device
-works. It is not a permission to keep frames.
+Devboard, as a PCAP file next to a session journal. When the Devboard card is
+absent, the Flipper app can pull each sealed PCAP over UART instead, as
+[T14](t14.md) describes. The app
+writes it with its own session journal to `captures/` in the app's data folder
+on the Flipper microSD. This is how the device works. It is not a permission to
+keep frames.
+
+The rules below and in [Data handling](#data-handling) apply to both cards in
+the same way.
 
 - This policy does not explicitly permit keeping frames for later analysis.
 - This policy does not prohibit keeping frames temporarily for a limited use
@@ -59,7 +66,7 @@ and does not encourage any. The Mac tool `tools/mac/check_pcap.py` checks a
 transferred capture. It verifies the file structure and the receipt. With
 `--bssid`, it confirms that the file holds a beacon from that access point and
 reports its SSID.
-The handshake-capture checks, and what they read, are in the restricted
+The restricted-mode capture checks, and what they read, are in the restricted
 [handshake and deauthentication](handshake-and-deauth.md#saved-handshake-frames)
 document. Decryption and key derivation stay prohibited; see
 [Prohibited use](#prohibited-use).
@@ -219,10 +226,13 @@ reads that document with explicit consent.
 A capture can identify devices and, through them, people. Handle it as sensitive
 data.
 
-- Keep captures only on the Devboard microSD card and on devices the operator
+- Keep captures only on the Devboard microSD card, on the Flipper microSD card
+  under `captures/` in the app's data folder, and on devices the operator
   controls, such as the operator's Mac. Do not upload a capture to a service or
   share it with anyone else.
-- Keep captures only until the assessment they belong to ends, then delete them.
+- Keep captures only until the assessment they belong to ends, then delete them
+  from both cards. On the Flipper card, delete the session journals in
+  `captures/` with them.
 - Do not use a capture to identify, track, or profile a device or a person.
 
 ## Operator responsibility

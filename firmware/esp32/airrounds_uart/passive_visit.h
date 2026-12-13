@@ -12,6 +12,7 @@
 #include "capture_path.h"
 #include "eapol_mode.h"
 #include "pcap_record.h"
+#include "ram_capture.h"
 #include "session_journal.h"
 #include "uart_protocol.h"
 
@@ -56,6 +57,10 @@ public:
 #endif
         mode_ = &beacon_;
     }
+
+    // Hold the round's capture destination. A Flipper destination keeps the capture in RAM and
+    // skips the board card and the board /sd journal.
+    void selectDestination(uint8_t dest) override { dest_ = dest; }
 
     void seedTransmitBudget(uint32_t frames) override { transmitBudget_.seed(frames); }
 
@@ -121,7 +126,14 @@ public:
         for (auto& point : statistics_) {
             point = {};
         }
-        scheduleJournal(report, JournalFile::open);
+        // A Flipper-destination round skips the board /sd journal: a card-less board never reports
+        // "Log failed". The Flipper writes its own session journal beside the capture.
+        if (dest_ == captureDestBoard) {
+            scheduleJournal(report, JournalFile::open);
+        } else {
+            journalState_.store(JournalState::none, std::memory_order_relaxed);
+            journalPending_.store(false, std::memory_order_relaxed);
+        }
     }
 
     VisitStart start(const session::Target& target, const VisitBudget& budget) override {
@@ -165,6 +177,9 @@ public:
     }
 
     void beginSave(const CaptureId& id) override {
+        // Clear the previous round's staged capture up front, so a round that finds nothing never
+        // leaves a stale buffer reported as staged.
+        captureStaged_ = false;
         switch (mode_->finish()) {
         case session::ModeResult::found:
             break;
@@ -179,6 +194,18 @@ public:
 
         savedVisit_ = id;
         result_.store(Outcome::none, std::memory_order_relaxed);
+        // A Flipper destination builds the sealed PCAP in RAM instead of writing /sd, so the UART
+        // task that serves capture_read owns the buffer with no cross-task handoff. result_ stays
+        // none while the capture waits for the pull; a build failure fails the save.
+        if (dest_ != captureDestBoard) {
+            if (storage::buildRamCapture(ramCapture_, *mode_, mode_->needs().frameTypes,
+                                         captureSeal_)) {
+                captureStaged_ = true;
+            } else {
+                result_.store(Outcome::storage_error, std::memory_order_release);
+            }
+            return;
+        }
         if (xTaskCreate(saveTask, "airrounds-save", 8192, this, tskIDLE_PRIORITY + 1, nullptr) !=
             pdPASS) {
             result_.store(Outcome::storage_error, std::memory_order_release);
@@ -187,8 +214,36 @@ public:
 
     Outcome saveResult() const override { return result_.load(std::memory_order_acquire); }
 
+    bool captureStaged() const override { return captureStaged_; }
+    uint32_t stagedCaptureSize() const override { return static_cast<uint32_t>(captureSeal_.size); }
+    uint32_t stagedCaptureCrc() const override { return captureSeal_.crc; }
+
+    size_t readStagedCapture(uint32_t offset, uint8_t* out, size_t max) const override {
+        if (!captureStaged_ || offset >= captureSeal_.size) {
+            return 0;
+        }
+        const uint64_t remaining = captureSeal_.size - offset;
+        const size_t count = max < remaining ? max : static_cast<size_t>(remaining);
+        memcpy(out, ramCapture_.data() + offset, count);
+        return count;
+    }
+
+    void dropStagedCapture() override {
+        captureStaged_ = false;
+        ramCapture_.reset();
+    }
+
+    // The Flipper verified (ok) or failed (err) its pull. Publish the matching save result and stop
+    // serving the buffer; the next round's beginSave rebuilds it.
+    void ackCapture(bool ok) override {
+        captureStaged_ = false;
+        result_.store(ok ? Outcome::saved : Outcome::storage_error, std::memory_order_release);
+    }
+
     void beginJournal(const SessionReport& report) override {
-        scheduleJournal(report, JournalFile::final);
+        if (dest_ == captureDestBoard) {
+            scheduleJournal(report, JournalFile::final);
+        }
     }
 
     bool journalPending() const override { return journalPending_.load(std::memory_order_acquire); }
@@ -198,6 +253,7 @@ public:
     }
 
     bool supportsSelfTest() const override { return true; }
+    bool supportsFlipperCapture() const override { return true; }
 
     // A fast microSD probe for the card gate: mount, then unmount. The protocol blocks this while a
     // round or scan runs, so it never races the save or journal tasks.
@@ -530,9 +586,32 @@ private:
     static_assert(activeModeId == static_cast<uint8_t>(session::CaptureModeId::active),
                   "the active wire ID must equal its CaptureModeId value");
 
+    // The RAM capture buffer holds the largest sealed PCAP any build mode produces, so a valid
+    // round never overflows it. The per-mode sizing derivation lives in
+    // docs/handshake-and-deauth.md. An oversize frame set overflows the build, which fails the
+    // save rather than serving a truncated capture.
+    static constexpr size_t eapolFrameSize = 512;
+    static constexpr size_t beaconCaptureSize =
+        storage::pcapFileHeaderSize + storage::pcapRecordHeaderSize + storage::pcapSnapLength;
+    static constexpr size_t eapolCaptureSize =
+        storage::pcapFileHeaderSize + 4 * (storage::pcapRecordHeaderSize + eapolFrameSize);
+#ifdef AIRROUNDS_ACTIVE
+    static constexpr size_t captureBufferSize =
+        beaconCaptureSize + 4 * (storage::pcapRecordHeaderSize + eapolFrameSize);
+#else
+    static constexpr size_t captureBufferSize =
+        beaconCaptureSize > eapolCaptureSize ? beaconCaptureSize : eapolCaptureSize;
+#endif
+    static_assert(captureBufferSize >= beaconCaptureSize && captureBufferSize >= eapolCaptureSize,
+                  "the RAM capture buffer must hold the largest capture any build mode produces");
+
     session::BeaconMode beacon_;
     session::EapolMode eapol_;
     session::CaptureMode* mode_ = &beacon_;
+    uint8_t dest_ = captureDestBoard;
+    storage::RamCapture<captureBufferSize> ramCapture_;
+    storage::detail::Seal captureSeal_{};
+    bool captureStaged_ = false;
     session::TransmitBudget transmitBudget_;
     session::Transmitter* transmitter_ = nullptr; // Set only in the active build.
     wifi_mode_t radioMode_ = WIFI_MODE_NULL;      // The station mode in the active build only.

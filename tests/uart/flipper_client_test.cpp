@@ -1,17 +1,24 @@
 // The checks below must run in every build, including one with NDEBUG.
 #undef NDEBUG
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "../../flipper/ui_state.h"
 #include "firmware_version.h"
 #include "uart_protocol.h"
 
 namespace {
+using airrounds::flipper::BoardCard;
 using airrounds::flipper::Link;
 using airrounds::flipper::Request;
+using airrounds::flipper::SelfTestRun;
 using airrounds::flipper::SessionClient;
 using namespace airrounds::uart;
 
@@ -20,7 +27,7 @@ constexpr uint64_t boot = 0x123456789abcdef0ULL;
 
 class Visit final : public VisitBackend {
 public:
-    uint64_t nowUs() const override { return 0; }
+    uint64_t nowUs() const override { return clockUs; }
     VisitStart start(const airrounds::session::Target& selected, const VisitBudget&) override {
         assert(airrounds::session::validTarget(selected));
         ++starts;
@@ -33,12 +40,68 @@ public:
         ++stops;
         return true;
     }
-    void beginSave(const CaptureId&) override {}
+    void selectDestination(uint8_t value) override { dest = value; }
+    void beginSave(const CaptureId&) override {
+        // A Flipper-destination round stages the capture; the outcome stays none until the pull is
+        // acked. A board round keeps the original no-op, so each test drives its own outcome.
+        if (dest == airrounds::uart::captureDestFlipper && flipperCapture && !pcap.empty()) {
+            staged = true;
+        }
+    }
     Outcome saveResult() const override { return outcome; }
     bool supportsJournal() const override { return journalSupported; }
     JournalState journalState() const override { return journal; }
+    bool supportsFlipperCapture() const override { return flipperCapture; }
+    bool captureStaged() const override { return staged; }
+    uint32_t stagedCaptureSize() const override { return static_cast<uint32_t>(pcap.size()); }
+    uint32_t stagedCaptureCrc() const override { return crc; }
+    size_t readStagedCapture(uint32_t offset, uint8_t* out, size_t max) const override {
+        if (offset >= pcap.size()) {
+            return 0;
+        }
+        const size_t remaining = pcap.size() - offset;
+        const size_t count = remaining < max ? remaining : max;
+        std::memcpy(out, pcap.data() + offset, count);
+        return count;
+    }
+    bool supportsSelfTest() const override { return selfTest; }
+    bool cardMounted() override { return mounted; }
+    SelfTest runSelfTest() override { return selfTestResult; }
+    void dropStagedCapture() override { staged = false; }
+    void ackCapture(bool ok) override {
+        staged = false;
+        outcome = ok ? Outcome::saved : Outcome::storage_error;
+    }
+
+    // Stage a minimal valid little-endian pcap: 24-byte header, one 4-byte record. The CRC matches
+    // the bytes the board would seal, so a faithful pull verifies and a corrupted one does not.
+    // payload sets the record length; the default 4 bytes fit one 64-byte chunk, and a longer
+    // payload spreads the capture over several chunks with a short last one.
+    void stageValidPcap(uint8_t payload = 4) {
+        const uint8_t header[] = {0xd4, 0xc3, 0xb2,    0xa1, 0x02, 0x00, 0x04,    0x00, 0x00, 0x00,
+                                  0x00, 0x00, 0x00,    0x00, 0x00, 0x00, 0x00,    0x09, 0x00, 0x00,
+                                  0x69, 0x00, 0x00,    0x00, 0x00, 0x00, 0x00,    0x00, 0x00, 0x00,
+                                  0x00, 0x00, payload, 0x00, 0x00, 0x00, payload, 0x00, 0x00, 0x00};
+        pcap.assign(header, header + sizeof(header));
+        for (uint8_t index = 0; index < payload; ++index) {
+            pcap.push_back(static_cast<uint8_t>(0xde + index));
+        }
+        airrounds::storage::pcap::Crc32 checksum;
+        checksum.update(pcap.data(), pcap.size());
+        crc = checksum.value();
+    }
+
     bool journalSupported = false;
+    bool flipperCapture = false;
+    bool selfTest = false;
+    bool mounted = true;
+    uint64_t clockUs = 0;
+    SelfTest selfTestResult;
     JournalState journal = JournalState::none;
+    uint8_t dest = airrounds::uart::captureDestBoard;
+    bool staged = false;
+    std::vector<uint8_t> pcap;
+    uint32_t crc = 0;
 
     unsigned starts = 0;
     unsigned stops = 0;
@@ -92,7 +155,8 @@ std::string tamper(std::string line, const std::string& from, const std::string&
 class Loopback {
 public:
     explicit Loopback(ScanBackend* scan = nullptr)
-        : client(write, this, 0x42), board(visit, boot, scan), scanning(scan != nullptr) {}
+        : client(write, this, 0x42, &storage), board(visit, boot, scan), scanning(scan != nullptr) {
+    }
 
     // The board that answers. A test can swap in a restarted board.
     std::string deliver() { return deliverTo(target != nullptr ? *target : board); }
@@ -125,6 +189,14 @@ public:
         receive("ROM: reset" + hello);
         assert(client.link() != Link::ready);
         client.poll(now);
+        // A bit-7 board reads the firmware for the journal, and a bit-6 board reads its card,
+        // before the modes read.
+        while (outbound.find(" firmware\n") != std::string::npos ||
+               outbound.find(" card\n") != std::string::npos) {
+            receive(deliver());
+            assert(client.link() != Link::ready);
+            client.poll(now);
+        }
         // A bit-5 board answers a modes read after hello, before the first status poll.
         if (scanning && rounds) {
             assert(outbound.find(" modes\n") != std::string::npos);
@@ -148,6 +220,7 @@ public:
     }
 
     Visit visit;
+    Storage storage;
     SessionClient client;
     Protocol board;
     Protocol* target = nullptr;
@@ -1551,6 +1624,606 @@ void captureModeClientRound() {
     }
 }
 
+// A bit-7 board makes the client advertise the Flipper destination. A Flipper-destination round
+// carries a dest 1 tail, and the board accepts it.
+void flipperDestinationSendsTheTail() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.handshake();
+    assert(link.client.supportsFlipperCapture());
+
+    airrounds::session::Profile one;
+    const bool profileAdded = one.add(target);
+    assert(profileAdded);
+    const bool started = link.client.start(one, link.now, 0x00, captureDestFlipper);
+    assert(started);
+    assert(link.outbound.find(" dest 1\n") != std::string::npos);
+    const auto reply = link.deliver();
+    assert(reply.find(" ok ") != std::string::npos && reply.find(" running ") != std::string::npos);
+    link.receive(reply);
+    assert(link.client.link() == Link::ready);
+
+    // A board round omits the tail, so a board destination keeps the plain line.
+    TestScan plainScan;
+    Loopback board(&plainScan);
+    board.visit.flipperCapture = true;
+    board.handshake();
+    airrounds::session::Profile two;
+    const bool added = two.add(target);
+    assert(added);
+    const bool boardStarted = board.client.start(two, board.now, 0x00, captureDestBoard);
+    assert(boardStarted);
+    assert(board.outbound.find(" dest ") == std::string::npos);
+}
+
+// The longest start frame carries a full profile and both tails: a Flipper-destination round in a
+// non-Beacon mode. It must stay inside frameCapacity, or sendFrame writes past its stack buffer and
+// the board cannot receive the line.
+void flipperRoundFitsTheFrameBudget() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.handshake();
+
+    airrounds::session::Profile full;
+    for (uint8_t index = 1; index <= airrounds::session::Profile::capacity; ++index) {
+        const bool added = full.add({{2, 0, 0, 0, 0, index}, 6});
+        assert(added);
+    }
+    assert(full.size() == airrounds::session::Profile::capacity);
+
+    const bool started = link.client.start(full, link.now, 0x01, captureDestFlipper);
+    assert(started);
+    assert(link.outbound.find(" mode 01") != std::string::npos);
+    assert(link.outbound.find(" dest 1\n") != std::string::npos);
+    assert(link.outbound.size() <= frameCapacity);
+}
+
+// Drive a started Flipper-destination round to the end: observe, finalize, and run the client until
+// its request queue drains or the round leaves finalizing. Returns the last board state the client
+// holds.
+void runPullRound(Loopback& link) {
+    link.visit.done = true;
+    link.board.poll();
+    for (int cycle = 0; cycle < 60 && (link.client.state() == State::running ||
+                                       link.client.state() == State::finalizing);
+         ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.board.poll();
+        if (!link.outbound.empty()) {
+            link.receive(link.deliver());
+        }
+    }
+}
+
+using DiskEntry = std::pair<const std::string, std::vector<unsigned char>>;
+
+bool isCaptureFile(const DiskEntry& entry) {
+    return entry.first.find("/captures/visit-") != std::string::npos &&
+           entry.first.rfind(".pcap") == entry.first.size() - 5;
+}
+
+bool isSessionLog(const DiskEntry& entry) {
+    return entry.first.find("/captures/session-") != std::string::npos &&
+           entry.first.rfind(".log") == entry.first.size() - 4;
+}
+
+bool capturePublished(const Loopback& link, size_t& size) {
+    const auto found =
+        std::find_if(link.storage.files.begin(), link.storage.files.end(), isCaptureFile);
+    if (found == link.storage.files.end()) {
+        return false;
+    }
+    size = found->second.size();
+    return true;
+}
+
+// A Flipper-destination round pulls the staged capture, verifies the seal, publishes the file under
+// captures/, and acks ok, so the board saves the point.
+void flipperCapturePullPublishesTheFile() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.stageValidPcap();
+    link.handshake();
+    assert(link.client.supportsFlipperCapture());
+
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+    assert(link.client.state() == State::running);
+
+    runPullRound(link);
+    assert(link.client.state() == State::complete);
+    assert(link.client.outcome() == Outcome::saved);
+
+    size_t size = 0;
+    assert(capturePublished(link, size));
+    assert(size == link.visit.pcap.size());
+    // The staging file is renamed away, not left behind.
+    assert(link.storage.files.count(APP_DATA_PATH("captures/pull.part")) == 0);
+}
+
+// A card that corrupts the written bytes fails the seal check, so the client acks err and the board
+// marks the point a storage error. No .pcap is published.
+void flipperCaptureCrcMismatchFailsThePoint() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.stageValidPcap();
+    link.storage.damageWrite = [](std::vector<unsigned char>& stored) {
+        if (!stored.empty()) {
+            stored.back() ^= 0xffU;
+        }
+    };
+    link.handshake();
+
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+
+    runPullRound(link);
+    assert(link.client.state() == State::error);
+    assert(link.client.outcome() == Outcome::storage_error);
+
+    size_t size = 0;
+    assert(!capturePublished(link, size));
+    assert(link.storage.files.count(APP_DATA_PATH("captures/pull.part")) == 0);
+}
+
+// A link lost mid-pull drops the partial file. After the board reconnects, a fresh
+// round_status_mode restarts the pull from the seal, and the capture still publishes.
+void flipperCapturePullSurvivesALostLink() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.stageValidPcap(160); // 200 bytes: three full chunks and an 8-byte last one.
+    link.handshake();
+
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+
+    // Finalize and run one capture_read, then drop the link before the seal.
+    link.visit.done = true;
+    link.board.poll();
+    link.now += 350;
+    link.client.poll(link.now); // round_status_mode -> starts the pull
+    link.board.poll();
+    link.receive(link.deliver());
+    link.now += 350;
+    link.client.poll(link.now); // first capture_read
+    assert(link.outbound.find(" capture_read 0000\n") != std::string::npos);
+    link.receive(link.deliver());
+    assert(link.storage.files.count(APP_DATA_PATH("captures/pull.part")) == 1);
+    link.now += 350;
+    link.client.poll(link.now); // second capture_read
+    assert(link.outbound.find(" capture_read 0040\n") != std::string::npos);
+    link.outbound.clear(); // the reply never arrives
+    link.now += 1001;
+    link.client.poll(link.now);
+    assert(link.client.link() == Link::lost);
+    // The lost link drops the partial file at once; the pull restarts from offset 0.
+    assert(link.storage.files.count(APP_DATA_PATH("captures/pull.part")) == 0);
+
+    // Reconnect to the same board and let the pull finish.
+    link.now += 1000;
+    link.client.poll(link.now);
+    link.receive(link.deliver()); // hello
+    for (int cycle = 0; cycle < 60 && link.client.state() != State::complete; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.board.poll();
+        if (!link.outbound.empty()) {
+            link.receive(link.deliver());
+        }
+    }
+    assert(link.client.state() == State::complete);
+    assert(link.client.outcome() == Outcome::saved);
+    size_t size = 0;
+    assert(capturePublished(link, size));
+    assert(size == link.visit.pcap.size());
+}
+
+const std::string* journalText(const Loopback& link) {
+    const auto found =
+        std::find_if(link.storage.files.begin(), link.storage.files.end(), isSessionLog);
+    if (found == link.storage.files.end()) {
+        return nullptr;
+    }
+    static std::string text;
+    text.assign(found->second.begin(), found->second.end());
+    return &text;
+}
+
+// A Flipper round that ends before any status poll still gets its journal, because the accepted
+// Start names the round; a later board round in the same boot writes none.
+void flipperJournalFollowsTheStartedRound() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.handshake();
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+    // Nothing is staged, so the board ends the round as soon as the point finishes.
+    link.visit.outcome = Outcome::not_observed;
+    link.visit.done = true;
+    link.board.poll();
+    for (int cycle = 0; cycle < 6 && link.client.state() == State::running; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.board.poll();
+        link.receive(link.deliver());
+    }
+    assert(link.client.state() == State::complete);
+    const auto journals = [&link] {
+        return std::count_if(link.storage.files.begin(), link.storage.files.end(), isSessionLog);
+    };
+    assert(journals() == 1);
+
+    link.now += 350;
+    assert(link.client.start(one, link.now, 0x00, captureDestBoard));
+    link.receive(link.deliver());
+    link.visit.outcome = Outcome::saved;
+    link.visit.done = true;
+    link.board.poll();
+    for (int cycle = 0; cycle < 6 && link.client.state() == State::running; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.board.poll();
+        link.receive(link.deliver());
+    }
+    assert(link.client.state() == State::complete && link.client.visitId().session == 2);
+    assert(journals() == 1);
+}
+
+// A bit-7 board that lacks capture modes (bit 5) cannot report the dest marker the pull follows,
+// so the client keeps the board card for it.
+void flipperCaptureNeedsCaptureModes() {
+    Loopback link;
+    link.visit.flipperCapture = true;
+    link.handshake();
+    assert(!link.client.supportsFlipperCapture());
+}
+
+// A card read the board refuses as busy is read again once a status shows the board idle, so a
+// reconnect during a round does not leave the card state unknown for the rest of the boot.
+void busyCardReadRetriesWhenIdle() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.selfTest = true;
+    link.visit.mounted = false;
+    link.client.poll(link.now);
+    link.receive("ROM: reset" + link.deliver()); // hello
+    bool refused = false;
+    for (int cycle = 0; cycle < 12 && link.client.link() != Link::ready; ++cycle) {
+        link.client.poll(link.now);
+        const bool card = link.outbound.find(" card\n") != std::string::npos;
+        auto reply = link.deliver();
+        if (card && !refused) {
+            reply = tamper(tamper(reply, " card 0", ""), " ok ", " busy ");
+            refused = true;
+        }
+        link.receive(reply);
+    }
+    assert(refused && link.client.link() == Link::ready);
+    assert(link.client.cardState() == BoardCard::reading);
+    assert(!link.client.cardMissing());
+    // Start waits for the owed card read, which decides the destination.
+    assert(!link.client.canStart());
+    // The idle status lifts the deferral; the next cycle reads the card.
+    link.now += 350;
+    link.client.poll(link.now);
+    assert(link.outbound.find(" card\n") != std::string::npos);
+    link.receive(link.deliver());
+    assert(link.client.cardState() == BoardCard::absent);
+    assert(link.client.canStart());
+}
+
+// The self-test mounts the card again, so its microSD result replaces the connect-time state.
+void selfTestRefreshesTheCardState() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.selfTest = true;
+    link.visit.mounted = true;
+    link.handshake();
+    assert(link.client.cardState() == BoardCard::present);
+    link.visit.selfTestResult = {CheckResult::fail, CheckResult::pass, CheckResult::blocked,
+                                 CheckResult::blocked};
+    link.client.runSelfTest();
+    for (int cycle = 0; cycle < 6 && link.client.selfTestRun() != SelfTestRun::done; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.receive(link.deliver());
+    }
+    assert(link.client.selfTestRun() == SelfTestRun::done);
+    assert(link.client.cardState() == BoardCard::absent && link.client.cardMissing());
+}
+
+// A capture_ack the board rejects after an ok verdict (its pull deadline expired) withdraws the
+// published capture, so a point the board records as a storage error leaves no sealed file.
+void rejectedAckWithdrawsTheCapture() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.stageValidPcap();
+    link.handshake();
+
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+    link.visit.done = true;
+    link.board.poll();
+    bool rejected = false;
+    for (int cycle = 0; cycle < 30 && !rejected; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.board.poll();
+        const bool ack = link.outbound.find(" capture_ack ") != std::string::npos;
+        if (ack) {
+            size_t size = 0;
+            assert(capturePublished(link, size)); // published before the ack goes out
+            // The board's 15 s pull deadline passes before the ack arrives, so it rejects it.
+            link.visit.clockUs += 16000000;
+            link.board.poll();
+        }
+        const auto reply = link.deliver();
+        if (ack) {
+            assert(reply.find(" bad_request ") != std::string::npos);
+            rejected = true;
+        }
+        link.receive(reply);
+    }
+    assert(rejected);
+    size_t size = 0;
+    assert(!capturePublished(link, size));
+    for (int cycle = 0; cycle < 6 && link.client.state() != State::error; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.receive(link.deliver());
+    }
+    assert(link.client.state() == State::error);
+    assert(link.client.outcome() == Outcome::storage_error);
+    // The journal does not credit the withdrawn file with its byte count.
+    for (int cycle = 0; cycle < 6 && journalText(link) == nullptr; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.receive(link.deliver());
+    }
+    const std::string* journal = journalText(link);
+    assert(journal != nullptr && journal->find(" verified_file_size=0 ") != std::string::npos);
+}
+
+// An ok ack lost with the link while the board's pull deadline expires leaves the board recording a
+// storage error. After the reconnect the client withdraws the capture it published for that point.
+void lostAckWithdrawsTheCapture() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.stageValidPcap();
+    link.handshake();
+
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+    link.visit.done = true;
+    link.board.poll();
+    bool lost = false;
+    for (int cycle = 0; cycle < 30 && !lost; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.board.poll();
+        if (link.outbound.find(" capture_ack ") != std::string::npos) {
+            link.outbound.clear(); // the ack never reaches the board
+            lost = true;
+        } else {
+            link.receive(link.deliver());
+        }
+    }
+    assert(lost);
+    size_t size = 0;
+    assert(capturePublished(link, size));
+    link.now += 1001;
+    link.client.poll(link.now);
+    assert(link.client.link() == Link::lost);
+    link.visit.clockUs += 16000000; // the board's 15 s pull deadline passes
+    link.board.poll();
+    for (int cycle = 0; cycle < 12 && link.client.state() != State::error; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        if (!link.outbound.empty()) {
+            link.receive(link.deliver());
+        }
+    }
+    assert(link.client.state() == State::error);
+    assert(link.client.outcome() == Outcome::storage_error);
+    assert(!capturePublished(link, size));
+    const std::string* journal = journalText(link);
+    assert(journal != nullptr && journal->find(" verified_file_size=0 ") != std::string::npos);
+}
+
+// A card read refused busy during a running round is not retried while the round runs, and is read
+// once the round ends.
+void busyCardReadWaitsForTheRound() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.selfTest = true;
+    link.visit.mounted = true;
+    link.handshake();
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now));
+    link.receive(link.deliver());
+    assert(link.client.state() == State::running);
+    link.visit.mounted = false;
+    // Lose the link mid-round; the reconnect reads the card and the running round refuses it.
+    link.now += 350;
+    link.client.poll(link.now);
+    link.outbound.clear();
+    link.now += 1001;
+    link.client.poll(link.now);
+    assert(link.client.link() == Link::lost);
+    unsigned cardReads = 0;
+    for (int cycle = 0; cycle < 12; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        cardReads += link.outbound.find(" card\n") != std::string::npos ? 1U : 0U;
+        if (!link.outbound.empty()) {
+            link.receive(link.deliver());
+        }
+    }
+    assert(cardReads == 1 && link.client.state() == State::running);
+    assert(link.client.cardState() == BoardCard::reading);
+    // The round ends; the next cycles read the card once and learn it is gone.
+    link.visit.outcome = Outcome::saved;
+    link.visit.done = true;
+    link.board.poll();
+    for (int cycle = 0; cycle < 12 && link.client.cardState() == BoardCard::reading; ++cycle) {
+        link.now += 350;
+        link.client.poll(link.now);
+        link.board.poll();
+        cardReads += link.outbound.find(" card\n") != std::string::npos ? 1U : 0U;
+        if (!link.outbound.empty()) {
+            link.receive(link.deliver());
+        }
+    }
+    assert(cardReads == 2 && link.client.cardState() == BoardCard::absent);
+    assert(link.client.canStart());
+}
+
+// A journal already on the card for the session is kept, not overwritten. Firmware from before the
+// marker fix sends dest 1 after the round ends too, so an app relaunched then would write a journal
+// with no pulled sizes over the one the pulling client wrote.
+void existingJournalIsKept() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.stageValidPcap();
+    link.handshake();
+    const char* path = APP_DATA_PATH("captures/session-123456789abcdef0-00000001.log");
+    link.storage.files[path] = {'k', 'e', 'p', 't'};
+
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+    runPullRound(link);
+    assert(link.client.state() == State::complete);
+    assert(link.client.visitId().session == 1);
+    assert((link.storage.files.at(path) == std::vector<unsigned char>{'k', 'e', 'p', 't'}));
+    assert(link.storage.files.count(APP_DATA_PATH("captures/session.log.part")) == 0);
+    assert(link.client.journalState() != JournalState::failed);
+}
+
+// A journal the Flipper card cannot hold reports failed, so the result screen shows the session log
+// failure as it does for a board journal.
+void flipperJournalFailureIsReported() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.stageValidPcap();
+    link.storage.capacity = 100; // the 44-byte capture fits; the journal does not
+    link.handshake();
+
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+    runPullRound(link);
+    assert(link.client.state() == State::complete);
+    assert(link.client.outcome() == Outcome::saved);
+    assert(link.client.journalState() == JournalState::failed);
+    assert(link.storage.files.count(APP_DATA_PATH("captures/session.log.part")) == 0);
+}
+
+// A finished Flipper round writes one session journal recording the version, state, outcome, and
+// the per-point capture with its verified byte count and filename.
+void flipperCaptureWritesTheJournal() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.stageValidPcap();
+    link.client.setAppVersion("9.9");
+    link.handshake();
+
+    airrounds::session::Profile one;
+    assert(one.add(target));
+    assert(link.client.start(one, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+    runPullRound(link);
+    assert(link.client.state() == State::complete);
+
+    const std::string* journal = journalText(link);
+    assert(journal != nullptr);
+    assert(journal->find("format=airrounds-session-flipper-v1 dest=flipper\n") == 0);
+    assert(journal->find("app=9.9 ") != std::string::npos);
+    // The client reads the firmware after hello, so the journal never records it unknown.
+    assert(journal->find("firmware=unknown") == std::string::npos);
+    assert(journal->find(" state=complete outcome=saved points=1\n") != std::string::npos);
+    assert(journal->find("point=1 ") != std::string::npos);
+    assert(journal->find(" outcome=saved verified_file_size=44 pcap=visit-") != std::string::npos);
+    // The staging file does not survive the publish.
+    assert(link.storage.files.count(APP_DATA_PATH("captures/session.log.part")) == 0);
+}
+
+// A two-point Flipper round pulls a capture per point. Each file carries its one-based slot in the
+// name, and the journal records both points with their byte counts.
+void flipperCaptureTwoPointRound() {
+    TestScan scanner;
+    Loopback link(&scanner);
+    link.visit.flipperCapture = true;
+    link.visit.stageValidPcap();
+    link.handshake();
+
+    airrounds::session::Profile two;
+    assert(two.add(target));
+    assert(two.add({{2, 0, 0, 0, 0, 2}, 6}));
+    assert(link.client.start(two, link.now, 0x00, captureDestFlipper));
+    link.receive(link.deliver());
+    assert(link.client.state() == State::running);
+
+    // Both points observe and finalize; the round ends only after the second capture is acked. Each
+    // Start resets observationDone, so keep every point observed through the round.
+    for (int cycle = 0; cycle < 160 && (link.client.state() == State::running ||
+                                        link.client.state() == State::finalizing);
+         ++cycle) {
+        link.visit.done = true;
+        link.board.poll();
+        link.now += 350;
+        link.client.poll(link.now);
+        link.board.poll();
+        if (!link.outbound.empty()) {
+            link.receive(link.deliver());
+        }
+    }
+    assert(link.client.state() == State::complete);
+    assert(link.client.outcome() == Outcome::saved);
+
+    // Two distinct capture files, each tagged with its slot.
+    const auto captures =
+        std::count_if(link.storage.files.begin(), link.storage.files.end(), isCaptureFile);
+    assert(captures == 2);
+    assert(link.storage.files.count(APP_DATA_PATH("captures/pull.part")) == 0);
+
+    const std::string* journal = journalText(link);
+    assert(journal != nullptr);
+    assert(journal->find(" points=2\n") != std::string::npos);
+    assert(journal->find("point=1 ") != std::string::npos);
+    assert(journal->find("point=2 ") != std::string::npos);
+    assert(journal->find("-01.pcap") != std::string::npos);
+    assert(journal->find("-02.pcap") != std::string::npos);
+}
+
 // A modes read that times out or is rejected keeps the link up and leaves the choice pending; a
 // later retry learns the list without starving the status poll.
 void captureModeModesFailure() {
@@ -1672,6 +2345,22 @@ int main() try {
     captureModeClientRound();
     captureModeModesFailure();
     captureModeDigitFiveFlow();
+    flipperDestinationSendsTheTail();
+    flipperRoundFitsTheFrameBudget();
+    flipperCapturePullPublishesTheFile();
+    flipperCaptureCrcMismatchFailsThePoint();
+    flipperCapturePullSurvivesALostLink();
+    flipperCaptureWritesTheJournal();
+    flipperCaptureTwoPointRound();
+    flipperCaptureNeedsCaptureModes();
+    busyCardReadRetriesWhenIdle();
+    selfTestRefreshesTheCardState();
+    rejectedAckWithdrawsTheCapture();
+    lostAckWithdrawsTheCapture();
+    busyCardReadWaitsForTheRound();
+    flipperJournalFollowsTheStartedRound();
+    existingJournalIsKept();
+    flipperJournalFailureIsReported();
     std::cout << "Flipper client checks passed\n";
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

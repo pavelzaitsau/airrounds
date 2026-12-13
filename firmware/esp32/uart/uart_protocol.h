@@ -28,13 +28,15 @@ public:
         const Field verb = fields.take();
         const bool hello = verb.is("hello");
         size_t scanIndex = 0;
-        const Code code = dispatch(request, verb, fields, scanIndex);
+        uint32_t captureOffset = 0;
+        const Code code = dispatch(request, verb, fields, scanIndex, captureOffset);
         // A rejection must keep the IDs from the request it rejected.
         const auto replyVersion = static_cast<unsigned>(hello ? version : request.wireVersion);
         const uint64_t replyBoot = hello ? boot_ : request.key.boot;
         const auto advertised =
             features | (round_.supportsJournal() ? sessionJournalFeature : 0U) |
             (round_.supportsSelfTest() ? selfTestFeature : 0U) |
+            (round_.supportsFlipperCapture() ? flipperCaptureFeature : 0U) |
             (scan_ != nullptr ? scanFeature | roundDetailFeature | captureModeFeature : 0U);
         const int count = snprintf(reply, sizeof(reply),
                                    "!%02x %016" PRIx64 " %016" PRIx64 " %08" PRIx64 " %s %08" PRIx32
@@ -48,6 +50,13 @@ public:
         size_t used = static_cast<size_t>(count);
         if (code == Code::ok && verb.is("scan_read") && !appendScan(reply, used, scanIndex)) {
             return false;
+        }
+        if (code == Code::ok && verb.is("capture_read")) {
+            // A valid read resets the inactivity deadline, then serves the chunk or the seal.
+            round_.capturePulled();
+            if (!appendCapture(reply, used, captureOffset)) {
+                return false;
+            }
         }
         if (code == Code::ok && verb.is("firmware") && !appendFirmware(reply, used)) {
             return false;
@@ -77,6 +86,16 @@ private:
     bool validScanId(Fields& fields) const {
         uint64_t id = 0;
         return fields.take().hex(16, id) && id != 0 && id == scanId_;
+    }
+
+    // Writes count bytes as lowercase hex. The caller reserves the 2*count bytes first.
+    static void appendHex(char (&reply)[replyCapacity], size_t& used, const uint8_t* bytes,
+                          size_t count) {
+        constexpr char digits[] = "0123456789abcdef";
+        for (size_t index = 0; index < count; ++index) {
+            reply[used++] = digits[bytes[index] >> 4U];
+            reply[used++] = digits[bytes[index] & 0x0fU];
+        }
     }
 
     bool appendScan(char (&reply)[replyCapacity], size_t& used, size_t index) const {
@@ -109,12 +128,41 @@ private:
         if (entry.nameSize == 0) {
             reply[used++] = '-';
         }
-        constexpr char digits[] = "0123456789abcdef";
-        for (size_t offset = 0; offset < entry.nameSize; ++offset) {
-            const auto byte = entry.name[offset];
-            reply[used++] = digits[byte >> 4U];
-            reply[used++] = digits[byte & 0x0fU];
+        appendHex(reply, used, entry.name, entry.nameSize);
+        return true;
+    }
+
+    // The capture_read reply. For an offset inside the staged capture, appends one chunk of up to
+    // 64 raw bytes as hex (128 chars). For an offset at or past the size, appends the seal, so a
+    // Flipper that reads to the end always gets the size and CRC to verify its file.
+    bool appendCapture(char (&reply)[replyCapacity], size_t& used, uint32_t offset) const {
+        const uint32_t size = round_.captureSize();
+        if (offset >= size) {
+            const int count =
+                snprintf(reply + used, sizeof(reply) - used,
+                         " capture_seal %08" PRIx32 " %08" PRIx32, size, round_.captureCrc());
+            if (count <= 0 || static_cast<size_t>(count) >= sizeof(reply) - used) {
+                return false;
+            }
+            used += static_cast<size_t>(count);
+            return true;
         }
+        uint8_t chunk[64];
+        const uint32_t remaining = size - offset;
+        const size_t want =
+            remaining < sizeof(chunk) ? static_cast<size_t>(remaining) : sizeof(chunk);
+        const size_t got = round_.readCapture(offset, chunk, want);
+        const int header =
+            snprintf(reply + used, sizeof(reply) - used, " capture %04" PRIx32 " ", offset);
+        if (header <= 0 || static_cast<size_t>(header) >= sizeof(reply) - used) {
+            return false;
+        }
+        used += static_cast<size_t>(header);
+        // Leave room for the hex pair of every byte and the two-byte reply terminator.
+        if (sizeof(reply) - used < got * 2 + 2) {
+            return false;
+        }
+        appendHex(reply, used, chunk, got);
         return true;
     }
 
@@ -203,10 +251,11 @@ private:
                (verb.is("round_status_log") || detailQuery(verb) || modeStatusQuery(verb));
     }
 
-    // Appends journal, interrupted, and the mode marker, in that order, before aps. Kept separate
-    // from finishReply so each stays under the clang-tidy cognitive-complexity limit.
+    // Appends journal, interrupted, the mode marker, and the dest marker, in that order, before
+    // aps. Kept separate from finishReply so each stays under the clang-tidy cognitive-complexity
+    // limit.
     bool appendRoundMarkers(char (&reply)[replyCapacity], size_t& used, bool journal, bool detail,
-                            bool mode) const {
+                            bool mode, bool dest) const {
         if (journal) {
             const auto count = snprintf(reply + used, sizeof(reply) - used, " journal %s",
                                         wireName(round_.journalState()));
@@ -234,6 +283,18 @@ private:
                 return false;
             }
             used += static_cast<size_t>(count);
+        }
+        if (dest) {
+            // A bit-7 board inserts dest 1 after mode for a running or finalizing Flipper-card
+            // round, so a reconnected Flipper resumes the pull. Every other reply carries no
+            // marker: an app without bit 7 reads aps right after mode, and any other field there
+            // drops its link.
+            const char marker[] = " dest 1";
+            if (sizeof(reply) - used < sizeof(marker)) {
+                return false;
+            }
+            memcpy(reply + used, marker, sizeof(marker));
+            used += sizeof(marker) - 1;
         }
         return true;
     }
@@ -266,11 +327,16 @@ private:
         // wireReplyCapacity. See docs/handshake-and-deauth.md.
         const bool ok = code == Code::ok;
         const bool mode = ok && modeStatusQuery(verb);
+        // The marker lasts only while the round runs or waits for its pull: an app without bit 7
+        // that polls a board after a Flipper-destination round must not lose its link for good.
+        const bool dest = mode && round_.supportsFlipperCapture() &&
+                          round_.destination() == captureDestFlipper &&
+                          (round_.state() == State::running || round_.state() == State::finalizing);
         const bool journal = ok && journalQuery(verb);
         const bool detail = ok && (detailQuery(verb) || mode);
         const bool aps = ok && (detail || journal || verb.is("round") || verb.is("round_status") ||
                                 verb.is("round_stop"));
-        if (!appendRoundMarkers(reply, used, journal, detail, mode) ||
+        if (!appendRoundMarkers(reply, used, journal, detail, mode, dest) ||
             (aps && !appendAps(reply, used))) {
             return false;
         }
@@ -282,7 +348,8 @@ private:
         return true;
     }
 
-    Code dispatch(const Envelope& request, Field verb, Fields& fields, size_t& scanIndex) {
+    Code dispatch(const Envelope& request, Field verb, Fields& fields, size_t& scanIndex,
+                  uint32_t& captureOffset) {
         if (request.wireVersion != version) {
             return Code::unsupported_version;
         }
@@ -297,11 +364,12 @@ private:
             return Code::wrong_boot;
         }
         if (readRequest) {
-            return readCommand(verb, scope, fields, scanIndex);
+            return readCommand(verb, scope, fields, scanIndex, captureOffset);
         }
         const bool starts = verb.is("start") || verb.is("round");
         const bool scanMutation = scan_ != nullptr && (verb.is("scan") || verb.is("scan_stop"));
-        if (!starts && !verb.is("stop") && !verb.is("round_stop") && !scanMutation) {
+        const bool captureAck = round_.supportsFlipperCapture() && verb.is("capture_ack");
+        if (!starts && !verb.is("stop") && !verb.is("round_stop") && !scanMutation && !captureAck) {
             return Code::bad_request;
         }
         return mutate(request.key, verb, starts, fields);
@@ -309,7 +377,8 @@ private:
 
     // Every read command. An unknown read verb, or a read on a board without the feature it needs,
     // falls through to bad_request, as it did before R5.
-    Code readCommand(Field verb, uint32_t scope, Fields& fields, size_t& scanIndex) const {
+    Code readCommand(Field verb, uint32_t scope, Fields& fields, size_t& scanIndex,
+                     uint32_t& captureOffset) const {
         if ((verb.is("status") || verb.is("round_status") || journalQuery(verb) ||
              detailQuery(verb) || modeStatusQuery(verb)) &&
             fields.atEnd()) {
@@ -332,7 +401,33 @@ private:
         if (verb.is("scan_read")) {
             return readScan(scope, fields, scanIndex);
         }
+        if (verb.is("capture_read")) {
+            return readCapture(scope, fields, captureOffset);
+        }
         return Code::bad_request;
+    }
+
+    // capture_read serves the staged Flipper capture. It is valid only while the active session is
+    // finalizing with a capture staged in RAM: a wrong scope is unknown_session, a running round or
+    // scan is busy, and anything else (a pre-bit-7 board, a malformed offset, no staged capture) is
+    // bad_request. A valid read does not advance any state; the Flipper drives the offset.
+    Code readCapture(uint32_t scope, Fields& fields, uint32_t& captureOffset) const {
+        if (!round_.supportsFlipperCapture()) {
+            return Code::bad_request;
+        }
+        uint64_t offset = 0;
+        const bool validArg = fields.take().hex(4, offset) && fields.atEnd();
+        if (scope == 0 || scope != session_) {
+            return Code::unknown_session;
+        }
+        if (scanning() || round_.state() == State::running) {
+            return Code::busy;
+        }
+        if (!validArg || !round_.capturePending()) {
+            return Code::bad_request;
+        }
+        captureOffset = static_cast<uint32_t>(offset);
+        return Code::ok;
     }
 
     Code readScan(uint32_t scope, Fields& fields, size_t& scanIndex) const {
@@ -372,10 +467,34 @@ private:
         } else if (verb.is("scan_stop")) {
             lastCode_ = scope == 0 && validScanId(fields) && fields.atEnd() ? cancelScan()
                                                                             : Code::bad_request;
+        } else if (verb.is("capture_ack")) {
+            lastCode_ = acceptCaptureAck(scope, fields);
         } else {
             lastCode_ = fields.atEnd() ? stop(scope) : Code::bad_request;
         }
         return lastCode_;
+    }
+
+    // capture_ack resolves the staged Flipper capture the board served over capture_read. It is
+    // valid only for the active session finalizing with a capture staged for the named slot: a
+    // wrong scope is unknown_session; a bad slot, verdict, or no staged capture is bad_request. ok
+    // maps the point to saved, err to storage_error. mutate() caches the reply, so a retry after
+    // the round advances returns the first verdict rather than re-running against a changed state.
+    Code acceptCaptureAck(uint32_t scope, Fields& fields) {
+        uint64_t slot = 0;
+        const bool hasSlot = fields.take().hex(2, slot);
+        const Field verdict = fields.take();
+        const bool ok = verdict.is("ok");
+        const bool err = verdict.is("err");
+        if (scope == 0 || scope != session_) {
+            return Code::unknown_session;
+        }
+        if (!hasSlot || (!ok && !err) || !fields.atEnd() || !round_.capturePending() ||
+            slot != round_.captureSlot()) {
+            return Code::bad_request;
+        }
+        round_.acknowledgeCapture(ok);
+        return Code::ok;
     }
 
     Code beginScan(uint64_t id) {
@@ -399,24 +518,61 @@ private:
         return scan_->scanState() == ScanState::error ? Code::radio_error : Code::ok;
     }
 
-    Code start(uint32_t scope, Fields& fields, bool multiple) {
-        session::Profile profile;
-        const size_t limit =
-            scan_ == nullptr ? session::Profile::legacyCapacity : session::Profile::capacity;
-        uint8_t modeId = beaconModeId;
-        do {
-            const Field field = fields.take();
-            // An optional mode <id> tail ends a round, only with feature bit 5. The marker is
-            // tested before the limit, so a full profile can still carry it.
-            if (multiple && scan_ != nullptr && field.is("mode")) {
+    // The optional tail after the targets: `mode <id>` (round, feature bit 5) and `dest <0|1>`
+    // (feature bit 7) in either order, each at most once. `field` is the first marker, already
+    // taken. A tail with no point, a duplicate, an unknown marker, or an invalid value is bad
+    // grammar.
+    Code parseStartTail(Field field, Fields& fields, bool multiple, bool anyPoint, uint8_t& modeId,
+                        uint8_t& dest) const {
+        const bool allowMode = multiple && scan_ != nullptr;
+        const bool allowDest = round_.supportsFlipperCapture();
+        bool haveMode = false;
+        bool haveDest = false;
+        for (;;) {
+            if (!anyPoint) {
+                return Code::bad_request;
+            }
+            if (allowMode && !haveMode && field.is("mode")) {
                 uint64_t id = 0;
-                // A round needs at least one access point; a mode tail with no point is bad
-                // grammar.
-                if (profile.size() == 0 || !fields.take().hex(2, id) || !fields.atEnd() ||
-                    !knownMode(static_cast<uint8_t>(id))) {
+                if (!fields.take().hex(2, id) || !knownMode(static_cast<uint8_t>(id))) {
                     return Code::bad_request;
                 }
                 modeId = static_cast<uint8_t>(id);
+                haveMode = true;
+            } else if (allowDest && !haveDest && field.is("dest")) {
+                uint64_t id = 0;
+                if (!fields.take().hex(1, id) || id > captureDestFlipper) {
+                    return Code::bad_request;
+                }
+                dest = static_cast<uint8_t>(id);
+                haveDest = true;
+            } else {
+                return Code::bad_request;
+            }
+            if (fields.atEnd()) {
+                return Code::ok;
+            }
+            field = fields.take();
+        }
+    }
+
+    Code start(uint32_t scope, Fields& fields, bool multiple) {
+        session::Profile profile;
+        // A single start takes one target; a round takes up to the profile capacity.
+        const size_t limit = !multiple ? 1
+                                       : (scan_ == nullptr ? session::Profile::legacyCapacity
+                                                           : session::Profile::capacity);
+        uint8_t modeId = beaconModeId;
+        uint8_t dest = captureDestBoard;
+        for (Field field = fields.take();; field = fields.take()) {
+            // A tail marker ends the targets. The marker is tested before the limit, so a full
+            // profile can still carry it.
+            if (field.is("mode") || field.is("dest")) {
+                const Code tail =
+                    parseStartTail(field, fields, multiple, profile.size() != 0, modeId, dest);
+                if (tail != Code::ok) {
+                    return tail;
+                }
                 break;
             }
             if (profile.size() == limit) {
@@ -424,8 +580,7 @@ private:
             }
             uint64_t bssid = 0;
             uint64_t channel = 0;
-            if (!field.hex(12, bssid) || !fields.take().hex(2, channel) ||
-                (!multiple && !fields.atEnd())) {
+            if (!field.hex(12, bssid) || !fields.take().hex(2, channel)) {
                 return Code::bad_request;
             }
             session::Target target{{}, static_cast<uint8_t>(channel)};
@@ -433,25 +588,30 @@ private:
             if (!profile.add(target)) {
                 return Code::bad_target;
             }
-        } while (!fields.atEnd());
-        return startSession(scope, profile, modeId);
+            if (fields.atEnd()) {
+                break;
+            }
+        }
+        return startSession(scope, profile, modeId, dest);
     }
 
-    Code startSession(uint32_t scope, const session::Profile& profile, uint8_t modeId) {
+    Code startSession(uint32_t scope, const session::Profile& profile, uint8_t modeId,
+                      uint8_t dest) {
         if (scope == 0) {
             return Code::unknown_session;
         }
         if (scope == session_) {
-            // A retry of the running session compares the profile and the mode; a changed mode is
-            // a conflict, as the reserved protocol defines.
-            return round_.status().profile.matches(profile) && round_.status().mode == modeId
+            // A retry of the running session compares the profile, the mode, and the destination; a
+            // change to any is a conflict, as the reserved protocol defines.
+            return round_.status().profile.matches(profile) && round_.status().mode == modeId &&
+                           round_.destination() == dest
                        ? Code::ok
                        : Code::conflict;
         }
         if (scope - 1 != session_) {
             return Code::unknown_session;
         }
-        if (scanning() || !round_.start({boot_, scope}, profile, modeId)) {
+        if (scanning() || !round_.start({boot_, scope}, profile, modeId, dest)) {
             return Code::busy;
         }
 

@@ -71,6 +71,7 @@ public:
     Outcome saveResult() const override { return result; }
 
     bool supportsSelfTest() const override { return support; }
+    bool supportsFlipperCapture() const override { return flipperCapture; }
     bool cardMounted() override {
         ++cardProbes;
         return card;
@@ -86,6 +87,7 @@ public:
     Outcome result = Outcome::none;
     bool support = true;
     bool card = true;
+    bool flipperCapture = false;
     SelfTest test;
     unsigned cardProbes = 0;
     unsigned selfTests = 0;
@@ -278,11 +280,39 @@ void cardPreflightBlocksARound() {
     assert(present.starts == 1);
 }
 
+// A Flipper-destination round skips the board-card preflight: a card-less bit-7 board still opens
+// the radio, because the capture stays in RAM and the Flipper owns the card. The same board still
+// blocks a board-destination round with no card.
+void flipperDestinationSkipsTheCardGate() {
+    airrounds::session::Profile profile;
+    const bool added = profile.add({{2, 0, 0, 0, 0, 1}, 6});
+    assert(added);
+
+    SelfTestVisit flipper;
+    flipper.card = false;
+    flipper.flipperCapture = true;
+    PassiveRound running(flipper);
+    running.start({boot, 1}, profile, beaconModeId, captureDestFlipper);
+    assert(running.state() == State::running);
+    assert(flipper.starts == 1);
+    assert(flipper.cardProbes == 0); // No board-card probe on a Flipper destination.
+
+    SelfTestVisit board;
+    board.card = false;
+    board.flipperCapture = true;
+    PassiveRound blocked(board);
+    blocked.start({boot, 1}, profile, beaconModeId, captureDestBoard);
+    assert(blocked.state() == State::error);
+    assert(blocked.outcome() == Outcome::storage_error);
+    assert(board.starts == 0);
+}
+
 } // namespace
 
 int main() {
     advertisesTheSelfTestBit();
     cardPreflightBlocksARound();
+    flipperDestinationSkipsTheCardGate();
     cardReportsTheMountState();
     selfTestEncodesEachCheck();
     commandsCheckScopeAndArguments();

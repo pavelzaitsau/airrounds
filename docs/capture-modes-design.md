@@ -105,6 +105,19 @@ existing replies carry.
 failed file, and `PassiveVisit` returns it when the save task, the file path,
 or the card mount fails. The journal records the same result as the reply.
 
+### Where a capture is saved
+
+Every mode saves to one of two cards. A round saves to the Devboard microSD when
+that card mounts. Without it, on a board with the Flipper-card pull, the Flipper
+app pulls the sealed PCAP and writes it with its own session journal to
+`captures/` in the app's data folder on the Flipper microSD. The destination
+changes where the file is stored, not which frames a mode saves. See
+[T14](t14.md) for the destination rules.
+
+A capture on the Flipper card follows the same retention rules as one on the
+Devboard card. [Data handling](acceptable-use.md#data-handling) governs both
+cards.
+
 ## The Flipper descriptor
 
 `flipper/capture_mode.h` holds one `CaptureModeInfo` per mode: the label of

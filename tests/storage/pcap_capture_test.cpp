@@ -1,4 +1,5 @@
 #include "pcap_capture.h"
+#include "ram_capture.h"
 
 #include <algorithm>
 #include <array>
@@ -677,6 +678,88 @@ void testStalledLaterBlock(const std::string& directory) {
             "a capture that lost a queued block is not saved");
 }
 
+// A 24-byte broadcast beacon: frame control 0x80, broadcast destination. It passes both writer
+// gates for a management capture.
+const uint8_t broadcastBeacon[managementHeaderSize] = {
+    0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+};
+
+void ramCaptureBuildsASealedPcap() {
+    SingleRecord records({broadcastBeacon, sizeof(broadcastBeacon), 1500000});
+    RamCapture<4096> ram;
+    detail::Seal seal{};
+    require(buildRamCapture(ram, records, managementFrames, seal), "RAM build succeeds");
+    const size_t expected = pcapFileHeaderSize + pcapRecordHeaderSize + sizeof(broadcastBeacon);
+    require(seal.size == expected, "seal size equals the PCAP byte count");
+    require(ram.size() == seal.size, "staged bytes equal the seal size");
+
+    pcap::Crc32 crc;
+    crc.update(ram.data(), ram.size());
+    require(crc.value() == seal.crc, "seal CRC folds every staged byte");
+
+    RamReadFile reader(ram.data(), ram.size());
+    require(pcap::validate(reader, seal.size, seal.crc), "staged bytes validate as a sealed PCAP");
+}
+
+void ramCaptureMatchesTheSdWriterBytes() {
+    // The RAM build frames the records byte-for-byte like the SD writer, so a capture reads the
+    // same on either card.
+    SingleRecord records({broadcastBeacon, sizeof(broadcastBeacon), 2500000});
+    RamCapture<4096> ram;
+    detail::Seal seal{};
+    require(buildRamCapture(ram, records, managementFrames, seal), "RAM build succeeds");
+
+    uint8_t expected[pcapFileHeaderSize + pcapRecordHeaderSize + sizeof(broadcastBeacon)]{
+        0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4};
+    detail::writeLittle(expected + 16, pcapSnapLength);
+    detail::writeLittle(expected + 20, uint32_t{105});
+    detail::writeLittle(expected + pcapFileHeaderSize, uint32_t{2});          // seconds
+    detail::writeLittle(expected + pcapFileHeaderSize + 4, uint32_t{500000}); // microseconds
+    detail::writeLittle(expected + pcapFileHeaderSize + 8, uint32_t{sizeof(broadcastBeacon)});
+    detail::writeLittle(expected + pcapFileHeaderSize + 12, uint32_t{sizeof(broadcastBeacon)});
+    memcpy(expected + pcapFileHeaderSize + pcapRecordHeaderSize, broadcastBeacon,
+           sizeof(broadcastBeacon));
+    require(ram.size() == sizeof(expected) && memcmp(ram.data(), expected, sizeof(expected)) == 0,
+            "RAM bytes equal the SD writer framing");
+}
+
+void ramCaptureRejectsADisallowedFrame() {
+    // A non-broadcast management frame fails the beacon gate, so no capture is staged.
+    uint8_t frame[managementHeaderSize] = {0x80};
+    SingleRecord records({frame, sizeof(frame), 0});
+    RamCapture<4096> ram;
+    detail::Seal seal{};
+    require(!buildRamCapture(ram, records, managementFrames, seal), "disallowed frame fails");
+}
+
+void ramCaptureFillsTheBufferToCapacity() {
+    // The PassiveVisit buffer is sized to the exact worst-case capture, so a buffer sized to the
+    // framed bytes must succeed, and one byte short must overflow.
+    const size_t framed = pcapFileHeaderSize + pcapRecordHeaderSize + sizeof(broadcastBeacon);
+    require(framed == 64, "one beacon frames to 64 bytes");
+    SingleRecord records({broadcastBeacon, sizeof(broadcastBeacon), 0});
+
+    RamCapture<64> exact;
+    detail::Seal seal{};
+    require(buildRamCapture(exact, records, managementFrames, seal),
+            "an exact-fit buffer succeeds");
+    require(seal.size == framed && exact.size() == framed, "the fill reaches capacity");
+
+    RamCapture<63> tooSmall;
+    detail::Seal shortSeal{};
+    require(!buildRamCapture(tooSmall, records, managementFrames, shortSeal),
+            "one byte short overflows");
+}
+
+void ramCaptureFailsOnOverflow() {
+    // A buffer smaller than the framed capture overflows rather than serving a truncated file.
+    SingleRecord records({broadcastBeacon, sizeof(broadcastBeacon), 0});
+    RamCapture<32> ram;
+    detail::Seal seal{};
+    require(!buildRamCapture(ram, records, managementFrames, seal), "overflow fails the build");
+    require(ram.overflow(), "overflow is flagged");
+}
+
 } // namespace
 
 // NOLINTNEXTLINE(bugprone-exception-escape): Allocation failure must fail this host test.
@@ -702,5 +785,10 @@ int main(int argc, char** argv) {
     runGroup("testReceiptAppearsDuringCapture", [&] { testReceiptAppearsDuringCapture(argv[1]); });
     runGroup("testPartialDataWrites", [&] { testPartialDataWrites(argv[1]); });
     runGroup("testStalledLaterBlock", [&] { testStalledLaterBlock(argv[1]); });
+    runGroup("ramCaptureBuildsASealedPcap", [] { ramCaptureBuildsASealedPcap(); });
+    runGroup("ramCaptureMatchesTheSdWriterBytes", [] { ramCaptureMatchesTheSdWriterBytes(); });
+    runGroup("ramCaptureRejectsADisallowedFrame", [] { ramCaptureRejectsADisallowedFrame(); });
+    runGroup("ramCaptureFillsTheBufferToCapacity", [] { ramCaptureFillsTheBufferToCapacity(); });
+    runGroup("ramCaptureFailsOnOverflow", [] { ramCaptureFailsOnOverflow(); });
     std::cout << "PCAP capture: " << groupsPassed << " groups passed\n";
 }

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -87,8 +88,39 @@ public:
         return true;
     }
 
+    void selectDestination(uint8_t dest) override { dest_ = dest; }
+    bool supportsFlipperCapture() const override { return true; }
+    bool captureStaged() const override { return staged_; }
+    uint32_t stagedCaptureSize() const override { return static_cast<uint32_t>(capture_.size()); }
+    uint32_t stagedCaptureCrc() const override { return 0x1234U; }
+    size_t readStagedCapture(uint32_t offset, uint8_t* out, size_t max) const override {
+        if (offset >= capture_.size()) {
+            return 0;
+        }
+        const size_t remaining = capture_.size() - offset;
+        const size_t count = max < remaining ? max : remaining;
+        memcpy(out, capture_.data() + offset, count);
+        return count;
+    }
+    void dropStagedCapture() override {
+        staged_ = false;
+        ++drops;
+    }
+    void ackCapture(bool ok) override {
+        staged_ = false;
+        result_ = ok ? Outcome::saved : Outcome::storage_error;
+    }
+
     void beginSave(const CaptureId& id) override {
         assert(!receiving_);
+        // A Flipper destination stages the capture in RAM and holds the save result at none, as the
+        // real board does, so the round waits on the pull instead of writing /sd.
+        if (dest_ == captureDestFlipper) {
+            capture_.assign(24, 0);
+            staged_ = true;
+            result_ = Outcome::none;
+            return;
+        }
         const auto file = path(id);
         switch (visit_.finish(file.c_str())) {
         case session::VisitState::saved:
@@ -134,6 +166,7 @@ public:
     uint32_t lastTransmitCap = 0;
     unsigned seedCount = 0;
     unsigned pollModeCount = 0;
+    unsigned drops = 0;
     uint8_t channel() const { return visit_.channel(); }
     bool hasSample() const { return visit_.hasSample(); }
 
@@ -154,6 +187,9 @@ private:
     uint64_t startedUs_ = 0;
     bool receiving_ = false;
     Outcome result_ = Outcome::none;
+    uint8_t dest_ = captureDestBoard;
+    bool staged_ = false;
+    std::vector<uint8_t> capture_;
 };
 
 void checkVisitShares() {
@@ -450,6 +486,105 @@ void checkStopDuringSave(const char* directory) {
     assert(visit.setupCount == 1);
 }
 
+void checkCapturePullDeadline(const char* directory) {
+    session::Profile profile;
+    assert(profile.add(first));
+    // The idle deadline: a read resets the 15 s inactivity clock, then silence expires the pull.
+    {
+        Visit visit(directory);
+        PassiveRound round(visit);
+        assert(round.start({boot, 20}, profile, beaconModeId, captureDestFlipper));
+        visit.receive(first);
+        visit.expire();
+        round.poll();
+        assert(round.state() == State::finalizing);
+        assert(round.capturePending());
+        assert(round.captureSize() == 24 && round.captureCrc() == 0x1234U);
+        uint8_t chunk[8] = {};
+        assert(round.readCapture(0, chunk, sizeof(chunk)) == sizeof(chunk));
+        visit.advance(14000000);
+        round.capturePulled();
+        round.poll();
+        assert(round.state() == State::finalizing);
+        visit.advance(15000000);
+        round.poll();
+        assert(round.state() == State::error);
+        assert(round.outcome() == Outcome::storage_error);
+        assert(!round.capturePending());
+        assert(visit.drops == 1);
+    }
+    // The total cap: reads every 10 s keep the idle clock alive but expire at 30 s total.
+    {
+        Visit visit(directory);
+        PassiveRound round(visit);
+        assert(round.start({boot, 21}, profile, beaconModeId, captureDestFlipper));
+        visit.receive(first);
+        visit.expire();
+        round.poll();
+        assert(round.capturePending());
+        for (int tick = 0; tick < 3; ++tick) {
+            visit.advance(10000000);
+            round.capturePulled();
+            round.poll();
+        }
+        assert(round.state() == State::error);
+        assert(round.outcome() == Outcome::storage_error);
+    }
+}
+
+void checkCaptureAck(const char* directory) {
+    session::Profile profile;
+    assert(profile.add(first) && profile.add(quietSecond));
+    // An ok ack resolves each point saved: point 1 advances, point 2 completes the round.
+    {
+        Visit visit(directory);
+        PassiveRound round(visit);
+        assert(round.start({boot, 22}, profile, beaconModeId, captureDestFlipper));
+        visit.receive(first);
+        visit.expire();
+        round.poll();
+        assert(round.state() == State::finalizing && round.captureSlot() == 1);
+        round.acknowledgeCapture(true);
+        assert(round.status().results[0] == Outcome::saved);
+        checkActive(round, visit, 1);
+        visit.receive(quietSecond);
+        visit.expire();
+        round.poll();
+        assert(round.state() == State::finalizing && round.captureSlot() == 2);
+        round.acknowledgeCapture(true);
+        assert(round.state() == State::complete && round.outcome() == Outcome::saved);
+    }
+    // An err ack resolves the point storage_error and ends the round.
+    {
+        Visit visit(directory);
+        PassiveRound round(visit);
+        assert(round.start({boot, 23}, profile, beaconModeId, captureDestFlipper));
+        visit.receive(first);
+        visit.expire();
+        round.poll();
+        assert(round.capturePending());
+        round.acknowledgeCapture(false);
+        assert(round.state() == State::error && round.outcome() == Outcome::storage_error);
+    }
+    // A round_stop during the pull keeps the current point and skips the later ones: the ack still
+    // resolves this point, then the round stops.
+    {
+        Visit visit(directory);
+        PassiveRound round(visit);
+        assert(round.start({boot, 24}, profile, beaconModeId, captureDestFlipper));
+        visit.receive(first);
+        visit.expire();
+        round.poll();
+        assert(round.capturePending());
+        round.stop();
+        assert(round.state() == State::finalizing);
+        round.acknowledgeCapture(true);
+        assert(round.state() == State::stopped && round.outcome() == Outcome::saved);
+        assert(round.status().results[0] == Outcome::saved);
+        assert(round.status().results[1] == Outcome::none);
+    }
+}
+
 // The test writes fixed file names, so it needs a fresh directory of its own.
 const char* directoryProblem(int argc, char** argv) {
     if (argc != 2) {
@@ -555,6 +690,8 @@ int main(int argc, char** argv) try {
     checkSetupDeadline(argv[1]);
     checkPowerLossKeepsCheckpoint(argv[1]);
     checkStopDuringSave(argv[1]);
+    checkCapturePullDeadline(argv[1]);
+    checkCaptureAck(argv[1]);
     std::cout << "Passive round: visit order, extensions, and round deadline passed\n";
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

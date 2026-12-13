@@ -166,9 +166,10 @@ constexpr const char* logTag = "AirRounds";
 
 struct App {
     App(Storage* storageHandle, uint64_t nonce)
-        : client(send, this, nonce)
+        : client(send, this, nonce, storageHandle)
         , store(storageHandle)
         , storage(storageHandle) {
+        client.setAppVersion(FAP_VERSION);
     }
 
     static void send(void* context, const char* bytes, size_t count) {
@@ -348,10 +349,45 @@ bool readyToStart(const App& app) {
     return app.client.supportsScan() ? app.client.canStart(1) : canStart(app);
 }
 
-// A board with the microSD feature blocks Scan and Capture when it reports no card. An older board
-// never blocks, and the firmware round preflight is the backstop if the card is pulled later.
+// The destination a round writes to: the board /sd, the Flipper microSD, or neither.
+enum class CaptureDest {
+    board,
+    flipper,
+    none
+};
+
+// A write probe on the Flipper microSD. APP_DATA_PATH lives on the SD card, so a create-and-remove
+// there proves the card is present and writable without a storage_sd_status call.
+bool flipperCardUsable(const App& app) {
+    if(app.storage == nullptr) {
+        return false;
+    }
+    File* probe = storage_file_alloc(app.storage);
+    const bool opened =
+        storage_file_open(probe, APP_DATA_PATH(".sdprobe"), FSAM_WRITE, FSOM_CREATE_ALWAYS);
+    storage_file_close(probe);
+    storage_file_free(probe);
+    storage_common_remove(app.storage, APP_DATA_PATH(".sdprobe"));
+    return opened;
+}
+
+// Pick the destination for the next round. The board card is preferred; a bit-7 board with no board
+// card falls back to a usable Flipper card; otherwise neither card can take the capture.
+CaptureDest captureDestination(const App& app) {
+    // A board without the self-test feature never reports its card, so keep the T13 board path.
+    if(!app.client.supportsSelfTest() || !app.client.cardMissing()) {
+        return CaptureDest::board;
+    }
+    if(app.client.supportsFlipperCapture() && flipperCardUsable(app)) {
+        return CaptureDest::flipper;
+    }
+    return CaptureDest::none;
+}
+
+// Scan and Capture are refused only when no card can take the capture. The firmware round preflight
+// is the backstop if the selected card is pulled later.
 bool cardBlocks(const App& app) {
-    return app.client.supportsSelfTest() && app.client.cardMissing();
+    return captureDestination(app) == CaptureDest::none;
 }
 
 const char* checkText(uart::CheckResult result) {
@@ -457,7 +493,9 @@ const char* boardIssue(const App& app) {
     if(app.client.link() == Link::lost) {
         return "Devboard offline";
     }
-    if(app.client.link() == Link::ready) {
+    // Start waits for a card read the board still owes, which the status screens show as a check.
+    if(app.client.link() == Link::ready &&
+       !(app.client.supportsSelfTest() && app.client.cardState() == flipper::BoardCard::reading)) {
         return "Board unavailable";
     }
     return "Checking status";
@@ -1491,17 +1529,29 @@ void logNetworks(const App& app) {
 }
 
 void startCapture(App& app, const session::Profile& profile, uint32_t now) {
-    if(cardBlocks(app)) {
-        go(app, Page::card);
-        return;
-    }
     // A non-Beacon choice cannot start until the board confirms its mode list, as the hidden Start
     // button on the list already shows. The Right gesture reaches here too, so gate it here as
-    // well.
+    // well, before the destination check writes its Flipper card probe.
     if(app.captureMode != flipper::beaconModeIndex && app.client.modesPending()) {
         return;
     }
-    if(!app.client.start(profile, now, flipper::captureModes[app.captureMode].wireId)) {
+    const CaptureDest dest = captureDestination(app);
+    FURI_LOG_I(
+        logTag,
+        "round dest=%s selftest=%d cardMissing=%d flipperCapture=%d",
+        dest == CaptureDest::board   ? "board" :
+        dest == CaptureDest::flipper ? "flipper" :
+                                       "none",
+        app.client.supportsSelfTest() ? 1 : 0,
+        app.client.cardMissing() ? 1 : 0,
+        app.client.supportsFlipperCapture() ? 1 : 0);
+    if(dest == CaptureDest::none) {
+        go(app, Page::card);
+        return;
+    }
+    const uint8_t destId = dest == CaptureDest::flipper ? uart::captureDestFlipper :
+                                                          uart::captureDestBoard;
+    if(!app.client.start(profile, now, flipper::captureModes[app.captureMode].wireId, destId)) {
         return;
     }
     app.submitted = profile;

@@ -122,7 +122,7 @@ the number of points still to visit. The current point gets at most
 that share. Slow setup or saves can shorten later visits.
 
 The round deadline is 10 s per selected point in Beacon mode, and 60 s per
-point in EAPOL mode, from the start of the round. An EAPOL point keeps a
+point in a restricted capture mode, from the start of the round. A restricted-mode point keeps a
 3 s reserve for radio setup and the save, so it listens for at most its
 share minus 3 s. At the deadline, the board stops accepting the mode's
 frames and starts no more visits. It closes and checks any capture already

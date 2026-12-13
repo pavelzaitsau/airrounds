@@ -125,7 +125,7 @@ capture on the card.
   board available.
 
 The attestation prompt is new to T13 and specific to an active flash. The
-[T12 descriptor](t12-architecture.md#flipper-descriptor) kept no on-device
+[active descriptor](handshake-and-deauth.md#flipper-descriptor) kept no on-device
 attestation, because the operator attestation was a policy step. An active build
 flashes a transmit image, so the flash flow adds the on-device confirm. The
 public passive release never shows it.
@@ -193,7 +193,7 @@ gate green.
 | B3 | None | Flipper flasher: `flipper/esp_flasher.h` with the ROM loader, the SLIP framing, the GPIO boot and reset, the SD streaming, and the `SPI_FLASH_MD5` verify. Tests: the SLIP encode and decode, the checksum, and the manifest parse on the host. |
 | B4 | None | CI release: the Linux toolchain setup, the `merge_bin` step, the manifest writer, and the `.github/workflows/` release on a `v*` tag. |
 | B5 | B1, B3, B4 | Menus: **Test board** drives `selftest`; **Flash board hardware** runs the flash and the progress, and the active-mode attestation prompt when the manifest `variant` is active. Tests: the self-test rows, the flash states, and the attestation gate in the UI emulator. |
-| B6 | B1 to B5 | Acceptance: `make check`, `make asan`, `make tsan`, and `make embedded` pass; the CI release publishes the artifacts; a bench run flashes the board from the Flipper, passes the self-test, and captures a handshake on an own WPA2-PSK network. The [T13 acceptance criteria](t13.md#acceptance-criteria). |
+| B6 | B1 to B5 | Acceptance: `make check`, `make asan`, `make tsan`, and `make embedded` pass; the CI release publishes the artifacts; a bench run flashes the board from the Flipper, passes the self-test, and captures from an own WPA2-PSK network. |
 
 ## Memory
 
@@ -232,6 +232,5 @@ B3 confirms the flasher fits it or bumps `stack_size` in
 - [T12 architecture](t12-architecture.md): the capture-mode protocol and the
   descriptor.
 - [Acceptable use: active operation](acceptable-use.md#active-operation)
-- [Development plan](plan.md)
 
 [t12-gap]: t12.md#follow-ups

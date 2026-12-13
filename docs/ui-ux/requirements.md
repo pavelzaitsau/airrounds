@@ -6,7 +6,7 @@ Boards with the scan feature use the [scan workflow](scan-flow.md) with up to
 five points. Flipper starts and stops the session. The
 ESP32-S2 Devboard runs it and saves files to its own microSD. The operator checks
 those files on a Mac after the session. One point is useful for bench tests.
-[Project plan][plan] · [Architecture][architecture]
+[Architecture][architecture]
 
 ## Approved design
 
@@ -60,7 +60,7 @@ node --test docs/ui-ux/prototype.test.cjs
 | AirRounds T5b | The current Flipper app has `Status` and `Start visit`. It uses a keyboard for BSSID entry and a separate channel screen. The app keeps the last address and channel in memory. |
 | UART v1 | The board reports one point and one latest visit. Reception and file saving have separate states. The board can finish a visit after losing UART. [UART v1][uart] |
 | T5b bench | Flipper firmware 1.5.1 screenshots show link loss, recovery, `Stopped / No beacon`, and `Complete / Saved`. These checks cover one point. |
-| T6 plan | Flipper stores the profile. The board runs the passive session and reports a result for each point. [Project plan][plan] |
+| T6 plan | Flipper stores the profile. The board runs the passive session and reports a result for each point. |
 
 The research used the original UART commit `cc6d2d8` and the T5b app and bench
 work. The native port uses the T5b commit `bfb39a7` and the current T6 board
@@ -134,7 +134,7 @@ Stop ends the session after the board safely finishes any current write.
 Back leaves the status screen. Bind OK to the action and session displayed
 when the button goes down. If the action changes before release, require a
 fresh press. When UART returns, read the current board state before enabling
-another Start or Stop. [UART v1][uart] · [Project plan][plan]
+another Start or Stop. [UART v1][uart]
 
 ## Results and files
 
@@ -158,7 +158,7 @@ channel. The scan workflow shows the network name. `Address unavailable`
 replaces them when the session's point list lacks the point. For a captured
 point, Right opens `Board SD file`. The file name sits at the card root and
 fills three lines: `visit-`, the boot ID, and the rest of the name. The Mac
-checks files independently after the session. [Project plan][plan]
+checks files independently after the session.
 
 ## T6 board data and bench checks
 
@@ -167,14 +167,12 @@ and session ID, the session's full point list, the current point, and a result
 for each point. It also needs a final state and a way to distinguish point
 saving from session saving. File links require a confirmed path or a stable
 naming rule. Show a countdown or card readiness only with confirmed data.
-[UART v1][uart] · [Project plan][plan]
+[UART v1][uart]
 
 On the device, check first-time entry, profile persistence, duplicate addresses,
 three points, and Back from each screen. On the bench, check a lost Start reply,
 a lost Stop reply, UART loss during saving, a board restart, and a card error.
 Compare the on-screen result with the files the board reports.
-
-[plan]: ../plan.md
 [architecture]: ../architecture.md
 [uart]: ../uart.md
 [sdk]: ../t0.md#flipper-zero

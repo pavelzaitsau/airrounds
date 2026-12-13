@@ -1,11 +1,19 @@
 # AirRounds acceptable use and licensing
 
 AirRounds is a personal, defensive Wi-Fi security tool for the author's own
-research. Its author uses it to assess the security of networks the author owns
-or has written permission to test. The author also measures the risk that
-attacker-class tools pose to those networks. AirRounds is not offered for use by
-anyone else. This document is the single source of truth for who may run
-AirRounds, where, and under which limits. Every other document defers to it.
+research. It is a research-only project by default. Its author uses it to assess
+the security of networks the author owns or has written permission to test. The
+author also measures the risk that attacker-class tools pose to those networks.
+AirRounds is free software under GPL-3.0-only. The research-only scope is the
+author's statement of purpose, not a condition on the license, as
+[Intended operator](#intended-operator) explains. This document is the single
+source of truth for who may run AirRounds, where, and under which limits. Every
+other document defers to it.
+
+The sensitive detail of the restricted capture modes lives in the restricted
+[handshake and deauthentication](handshake-and-deauth.md) document. That document
+is for the author, and agents read it only with the author's explicit consent in
+the current session.
 
 In this document, the author is the copyright holder that [NOTICE](../NOTICE)
 names. The operator is whoever runs a session: the author, or anyone else
@@ -50,27 +58,24 @@ The project provides no tool or instruction for post-processing saved frames,
 and does not encourage any. The Mac tool `tools/mac/check_pcap.py` checks a
 transferred capture. It verifies the file structure and the receipt. With
 `--bssid`, it confirms that the file holds a beacon from that access point and
-reports its SSID. With `--eapol` and `--bssid`, it confirms that every record is
-an EAPOL-Key frame for that access point, except one optional leading beacon for
-it whose SSID it reports; it reports which handshake messages the file holds per
-client, and reports the crackable message pairs. It
-reads the 802.11 header, the EAPOL packet type, and the key-info flags; it reads
-the client address only to group frames by client, and prints no client MAC
-address. It reads no nonce, MIC, or key data. Decryption and key derivation stay
-prohibited; see [Prohibited use](#prohibited-use).
+reports its SSID.
+The handshake-capture checks, and what they read, are in the restricted
+[handshake and deauthentication](handshake-and-deauth.md#saved-handshake-frames)
+document. Decryption and key derivation stay prohibited; see
+[Prohibited use](#prohibited-use).
 
 ## Capture modes in scope
 
-The shipped capture modes are Beacon and EAPOL. The capture-mode contract lets
+The shipped capture modes are Beacon and a restricted capture mode. The capture-mode contract lets
 the author add more advanced modes later, each under the same four limits below.
 See the [capture modes design](capture-modes-design.md#admission-checklist) for
 the contract and the admission checklist a new mode must pass.
 
-The EAPOL mode captures the EAPOL frames of the WPA 4-way handshake. Handshake
-capture shows what an attacker could collect toward an offline password-cracking
-attempt, so the operator can judge that risk on their own networks.
+The restricted capture mode's detail, and its sensitivity, are in the restricted
+[handshake and deauthentication](handshake-and-deauth.md#handshake-capture-eapol-m1m4)
+document.
 
-Handshake and EAPOL capture are in scope only under all four limits below. The
+The restricted capture modes are in scope only under all four limits below. The
 same limits bind every passive mode. The active mode transmits and is governed by
 the [active operation](#active-operation) section, which adds its own limits.
 
@@ -79,23 +84,12 @@ the [active operation](#active-operation) section, which adds its own limits.
 | Own or permitted networks | The mode captures only the round's approved access points, one to five BSSIDs, which the operator owns or has written permission to test. |
 | Research use | The capture is a test-only artefact for a security assessment. |
 | Receive-only | In the passive build the radio stays in `WIFI_MODE_NULL`, and the firmware has no transmit call. The active mode is the single exception; see [active operation](#active-operation). |
-| No decryption | A mode decrypts nothing and derives no key, PMK, PTK, PMKID, or passphrase. It saves only the raw frame bytes it receives. |
+| No decryption | A mode decrypts nothing and derives no key or passphrase. It saves only the raw frame bytes it receives. |
 
-A passive handshake mode captures a handshake only when a client joins on its
-own. It never forces a reconnect, because the passive build never transmits. The
-active mode forces the reconnect; see [active operation](#active-operation). No
-mode cracks a password, and the project provides nothing that does.
-
-Raw handshake frames contain key-derived values: EAPOL message 1 can carry the
-PMKID, and messages 2 to 4 carry the MIC. Either value allows an offline guess of
-the passphrase. Treat a handshake capture as being as sensitive as the passphrase
-itself.
-
-A handshake capture on an own or permitted network can record a client's MAC
-address and EAPOL frames. That client traffic is in scope because it belongs to
-the authorized target network. Client MAC addresses never reach the Flipper
-screen. Targeting a third party, or collecting their credentials, traffic, or
-location, stays prohibited.
+A passive mode captures only when a client joins on its own. It never
+forces a reconnect, because the passive build never transmits. The active mode
+forces the reconnect; see [active operation](#active-operation). No mode recovers a
+password, and the project provides nothing that does.
 
 ## Intended operator
 
@@ -158,12 +152,12 @@ the hardware would technically allow them.
 - Running AirRounds against a network the operator does not own or is not
   permitted in writing to test. This is the strictest rule, and nothing
   overrides it.
-- Transmitting any frame, except the targeted unicast deauthentication frame the
+- Transmitting any frame, except the targeted unicast frame the
   active mode sends in the separate opt-in build under
   [active operation](#active-operation). That frame hits only the targeted client.
-  A beacon frame, a probe frame, and a broadcast deauthentication frame stay
+  A beacon frame, a probe frame, and a broadcast transmit stay
   prohibited in every build. The passive build adds no transmit path.
-- Decrypting captured traffic, or deriving a key, PMK, PTK, PMKID, or passphrase
+- Decrypting captured traffic, or deriving a key or passphrase
   from a capture. This includes an offline guess of the passphrase.
 - Capturing to collect another person's credentials, traffic content, or
   location, or to track a device or a person.
@@ -183,9 +177,9 @@ confinement has its own safeguards in [active operation](#active-operation).
 | No transmit call | The firmware source holds no frame-transmit call such as `esp_wifi_80211_tx`. | A search of `firmware/esp32/` finds none; [capture modes design, Invariants](capture-modes-design.md#invariants) |
 | Build gate | A host test fails the build when `firmware/esp32/**` contains a transmit call or a non-`WIFI_MODE_NULL` radio mode, through an allowlist of the radio calls the firmware uses. | `tests/mac/test_receive_only.py` |
 | Declared frame types only | The receive filter and the PCAP writer pass only the frame types a mode declares. | `PassiveVisit::receiveFilter` in `passive_visit.h`; `writePcapRecords` in `firmware/esp32/storage/pcap_record.h` |
-| EAPOL writer gate | A second, independent check keyed off the declared data type requires every data record to carry the EAPOL ethertype, so a parser defect in the mode cannot save another data frame. | `containsEapolEthertype` in `firmware/esp32/storage/pcap_record.h` |
-| Beacon writer gate | A second, independent check keyed off the declared management type requires every management record to be a broadcast beacon, so a parser defect in a mode cannot save another management frame, such as a transmitted deauthentication frame. | `isBroadcastBeacon` in `firmware/esp32/storage/pcap_record.h` |
-| Visited access point only | Beacon and EAPOL drop every frame whose BSSID is not the access point they are visiting. | `PassiveSession::receive` in `firmware/esp32/session/passive_session.h`; `EapolMode::onFrame` in `firmware/esp32/session/eapol_mode.h`; [admission checklist](capture-modes-design.md#admission-checklist) for new modes |
+| Data writer gate | A second, independent check keyed off the declared data type requires every data record to carry the declared data ethertype, so a parser defect in the mode cannot save another data frame. | `containsEapolEthertype` in `firmware/esp32/storage/pcap_record.h` |
+| Beacon writer gate | A second, independent check keyed off the declared management type requires every management record to be a broadcast beacon, so a parser defect in a mode cannot save another management frame, such as a transmitted frame. | `isBroadcastBeacon` in `firmware/esp32/storage/pcap_record.h` |
+| Visited access point only | Beacon and the restricted modes drop every frame whose BSSID is not the access point they are visiting. | `PassiveSession::receive` in `firmware/esp32/session/passive_session.h`; the restricted mode's receive filter, in the restricted [handshake and deauthentication](handshake-and-deauth.md) document; [admission checklist](capture-modes-design.md#admission-checklist) for new modes |
 | Scan writes no capture | A scan keeps beacons for the scan list and never mounts the microSD card. | `PassiveVisit::startScan`, `pollScan`, and `finishScan` in `passive_visit.h` |
 
 ## Known limits
@@ -204,96 +198,21 @@ today, not on radio measurement. State the limits plainly, and do not overclaim.
   operator selects the access points, so the operator is accountable for the
   choice.
 - A capture holds the raw frames it accepts. A beacon capture holds broadcast
-  beacon data. A handshake capture also holds client MAC addresses and
+  beacon data. A restricted-mode capture also holds client MAC addresses and
   key-derived values that allow an offline guess of the passphrase. Treat every
   capture as sensitive. See [Data handling](#data-handling).
 
 ## Active operation
 
-The active mode is the one part of AirRounds that transmits. It sends a targeted
-deauthentication frame to force a client off an approved access point, so the
-client rejoins and produces a WPA handshake the mode captures. It realises the
-Todo B capture-mode slot. Its requirements are in [T12](t12.md).
+The active mode is the one part of AirRounds that transmits, in a separate opt-in
+build. The shipped default build has no active mode and no transmit path. The
+full behaviour of the active mode is restricted.
 
-The active mode exists only in a separate, opt-in transmit build. The author
-builds it deliberately and runs it only within this section. The shipped default
-build has no active mode and no transmit path, and the receive-only safeguards
-above describe that default build.
-
-The passive four limits still bind the active mode, except that it transmits
-under the limits below. The no-decryption rule and the own-or-permitted-network
-rule all still hold. The mode captures the handshake with the same
-target-access-point filter as passive EAPOL. The transmit side is new. The
-receive side also changes: the mode declares management frames as well as data
-frames and writes the target access point's own beacon as the first record of the
-handshake file, so the capture carries the SSID that an attacker tool needs. The
-beacon is a broadcast frame the access point already sends; the mode keeps only
-the first beacon whose BSSID is the target, and never a transmitted frame.
-
-| Limit | Rule |
-| --- | --- |
-| Approved target only | The mode transmits only to a client on one of the round's approved access points, which the operator owns or has written permission to test for active transmission. |
-| Unicast only | The mode sends a deauthentication frame to one client address. It never broadcasts a deauthentication frame, and it sends no other frame type. |
-| Bounded transmit | The mode sends a small burst, and at most two bursts per visit, under a hard per-round transmit cap. It never streams continuously. |
-| Auto-stop | The mode stops transmitting once it captures a handshake, within one poll cycle. A kill switch stops it at any time. |
-| Audit | The journal records the transmit per point: the frame count, the reason, and the target client on a `tx` line, with the target access point, the channel, and the listen window on the point line. |
-
-### Operator attestation
-
-Before an active round, the operator confirms all of the following. The operator
-owns the decision and the responsibility.
-
-- The operator owns the target network, or holds written, time-bounded permission
-  that names active transmission, not testing alone.
-- The target client is not a safety-critical or mission-critical device. A
-  deauthentication burst disrupts a device that depends on the connection, such as
-  a camera, a voice phone, or a telemetry sensor.
-- The operator accepts the legal risk below.
-
-### Legal and regulatory
-
-Deauthentication is an active interference with a radio link, not a passive
-capture. It carries a heavier legal exposure than the rest of AirRounds.
-
-- The FCC treats Wi-Fi deauthentication as prohibited jamming under 47 U.S.C.
-  section 333. The enforcement record is strongest for deauthenticating devices on
-  a network the operator does not own. The operator carries this risk on every
-  active round.
-- The law on radio interference binds the operator independently of this policy
-  and of the license. When the law and this policy disagree, the stricter rule
-  wins.
-- This document is not legal advice. For an active test, confirm the legal basis
-  before the round.
-
-### Transmit confinement
-
-The active build cannot prove the absence of a transmit capability, because it
-has one. It proves instead that the transmit path is confined. State this limit
-plainly, and do not claim the passive build's stronger property for the active
-build. Each claim names the source that proves it, as the passive safeguards do.
-
-| Safeguard | Claim | Evidence |
-| --- | --- | --- |
-| Separate build | The transmit path compiles only into the opt-in active build; the default build excludes it. | `tools/quality/embedded.py` builds `firmware/active/airrounds_active` behind `AIRROUNDS_ACTIVE`; the default build links no `firmware/active` source. |
-| Confined transmit | The active build holds its one transmit call in one reviewed file; a gate variant proves no other file transmits. | `DeauthTransmitter::send` in `firmware/active/deauth_tx.h`; `tests/mac/test_active_transmit.py` |
-| No stray include | No `firmware/esp32` file includes a `firmware/active` header, so the default image cannot pull in the transmit path. | `tests/mac/test_receive_only.py` |
-| One frame type | The mode transmits only a unicast deauthentication frame; it builds no other frame. | `buildDeauthFrame` in `firmware/active/deauth_frame.h`; `ActiveEapolMode::poll` in `firmware/active/active_eapol_mode.h` |
-| Bounded by construction | The burst size, the per-visit burst count, and the per-round cap are compile-time constants, not operator settings. | `ActiveEapolMode` constants; `transmitCap` in `firmware/esp32/uart/passive_round.h` |
-
-These safeguards rest on the source and the source-level gates, not on an RF
-measurement. The [open hardware bench](t12.md#hardware-bench) confirms the
-transmit on the Devboard, including that the station-mode radio emits nothing but
-the deauthentication burst.
-
-### Reuse
-
-The active mode is clean-room original work. pwnagotchi and esp32-marauder
-implement the same technique under GPL-3.0. AirRounds is GPL-3.0-only, so copying
-their code would be license-compatible, but the project keeps its code
-relicensable through MIT-0 contributions, and copied GPL-3.0 code could not be
-relicensed; see [adding third-party code](#adding-third-party-code). A
-deauthentication frame is a fixed structure defined by the IEEE 802.11 standard,
-so the mode is written from the standard, not from a third-party implementation.
+The full active-mode policy is in the restricted
+[handshake and deauthentication](handshake-and-deauth.md#active-operation)
+document: its transmit limits, the operator attestation, the legal and regulatory
+exposure, the transmit-confinement safeguards, and the reuse note. The author
+reads that document with explicit consent.
 
 ## Data handling
 

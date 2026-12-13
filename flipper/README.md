@@ -31,7 +31,7 @@ screen keeps BSSIDs and channels out of the interface. The list preserves
 matching selections and outcomes during rescans while AirRounds is open.
 
 **Capture mode** chooses the mode of the next round. Beacon is always available;
-**EAPOL** is available once the board lists it. **Flash board hardware** flashes
+A restricted capture mode is available once the board lists it. **Flash board hardware** flashes
 the Devboard firmware and verifies the image. On a sync failure it prompts
 **Hold BOOT, tap RESET** to drive the board into the ROM serial loader so the
 sync retry catches it.

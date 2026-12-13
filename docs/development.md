@@ -1,7 +1,5 @@
 # Development
 
-The [AirRounds plan](plan.md) lists the steps, dependencies, and acceptance checks.
-
 ## Mac tools
 
 We checked these tools on Apple Silicon on November 18, 2026. The
@@ -22,6 +20,19 @@ We checked these tools on Apple Silicon on November 18, 2026. The
 
 Both toolchains produce artifacts. [T9](t9.md#beacons-build-microsd-verification)
 records the beacon build tested on the bench and the card verification.
+
+## Phases
+
+Each phase from T9 on has its own document with its status. T1 through T8 have
+no separate document; the [T9 acceptance](t9.md) covers their result.
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| [T0](t0.md) | Baseline toolchains and test builds | Done |
+| T1 to T8 | SD writes, PCAP finish and check, one access point, the UART protocol, the Flipper interface, up to three access points, and observation windows | Done, accepted in T9 |
+| [T9](t9.md) | Hardware acceptance of the beacon workflow | Closed with two deferred hardware checks |
+| [T10](t10.md) | The capture mode choice and the mode contract | Closed |
+| [T13](t13.md) | Board flashing, self-test, microSD gate, and CI release | Code complete and checked on hardware, see [acceptance status](t13.md#acceptance-status); the open bench items are under [bootloader entry](t13.md#bootloader-entry-on-this-devboard) |
 
 ## Automated quality checks
 

@@ -4,7 +4,7 @@
 The active build records every deauthentication burst in the session journal (format v4). This
 checks that the audit describes only the bounded, targeted transmit the policy permits: a unicast
 client, within the per-round cap, with a reason code. It reads the journal only; it never transmits
-or changes anything. See docs/t12-architecture.md and docs/acceptable-use.md, "Active operation".
+or changes anything. See docs/handshake-and-deauth.md and docs/acceptable-use.md, "Active operation".
 
 A passive journal (format v3) holds no transmit audit; without --require-audit this check passes it,
 because a passive capture transmitted nothing to audit.

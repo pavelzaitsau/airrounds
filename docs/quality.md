@@ -45,6 +45,13 @@ each ESP32 image, runs Cppcheck with the target SDK settings, and checks the
 | `make cppcheck` | Host tests and included production headers, with native and 32-bit ESP32 profiles |
 | `make analyze` | Standalone Clang Static Analyzer; findings fail the command |
 
+`make format-check` uses the clang-format it finds first: `CLANG_FORMAT`,
+`LLVM_BIN`, then Homebrew LLVM. Its version is not pinned. A newer clang-format
+can flag lines across the repository that an older one accepted; the T12 gate
+went red that way on pre-existing code. The gate passes with LLVM 23.1.6 and
+23.1.7. When it fails on lines a change did not touch, compare the
+clang-format version before you reformat the repository.
+
 The tests include the real storage headers. File-system tests use a fresh
 temporary directory on each run. Sanitizers stop on the first detected error.
 ASan/UBSan and TSan run separately because their runtimes cannot be combined.
@@ -166,7 +173,7 @@ use explicit casts; shift counts and masks use unsigned literals.
 
 A 32-bit profile models integer widths, not radio, RTOS scheduling, SD timing,
 power loss, or hardware interrupts. Host checks and embedded compilation do not
-replace the [bench acceptance checks](plan.md#bench-checks-and-handoff).
+replace the bench acceptance checks.
 
 ## Project-local skills
 

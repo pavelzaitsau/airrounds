@@ -63,7 +63,7 @@ inline bool frameAllowed(const uint8_t* frame, size_t size, uint8_t allowedTypes
 // the 802.11 header length, the LLC/SNAP header, and the ethertype locally, and must not include
 // session/eapol.h: storage must not depend on session, and the two gates stay independent only
 // while the writer keeps its own code path. It does not classify the key-info, so a defect in the
-// mode's parser cannot bypass it. See docs/t11.md, "Writer defence in depth".
+// mode's parser cannot bypass it. See docs/handshake-and-deauth.md, "Writer defence in depth".
 inline bool containsEapolEthertype(const uint8_t* frame, size_t size) {
     if (frame == nullptr || size < managementHeaderSize) {
         return false;

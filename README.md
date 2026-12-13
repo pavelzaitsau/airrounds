@@ -3,21 +3,21 @@
 AirRounds is a passive, receive-only Wi-Fi capture tool for Flipper Zero and the
 ESP32-S2 Wi-Fi Devboard. It captures from each approved 2.4 GHz access point it
 visits, one to five per round, to microSD. Beacon mode saves one beacon per
-point; EAPOL mode saves the EAPOL-Key frames of the WPA 4-way handshake a joining
+point; a restricted capture mode saves the keyed frames a joining
 client produces. Each capture goes in its own PCAP file with a receipt, and a
 session log records the round. The default build has no transmit,
-deauthentication, decryption, or key-derivation path. No RF measurement confirms
+decryption, or key-derivation path. No RF measurement confirms
 the absence of transmission on the bench yet; a host test fails the build on a
 transmit call in the firmware. See [known limits](docs/acceptable-use.md#known-limits).
 
 A separate, opt-in build will add an active mode that transmits a targeted
-deauthentication frame to force a handshake. It is not built yet. See
+frame. It is restricted and not built into the default image. See
 [active operation](docs/acceptable-use.md#active-operation).
 
-AirRounds is a personal project for the author's own security research. The
-author runs it only on networks the author owns or has written permission to
-test. The author does not offer it as a product or for use by anyone else. The
-current version is v0.2.
+AirRounds is free software under GPL-3.0-only (see [License](#license)), written
+for the author's own security research. The author, and anyone else who runs it,
+does so only on networks they own or have written permission to test. The
+current version is v0.3.
 
 | Component | Language | Directory |
 | --- | --- | --- |

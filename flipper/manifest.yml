@@ -8,6 +8,12 @@ sourcecode:
 description: "@docs/README.md"
 
 changelog: |
+  ## 0.3
+  - Relicense under GPL-3.0-only.
+  - Keep Flash board hardware in the menu when the board stops answering, so it can be reflashed.
+  - Fix the flash verify on the ESP32-S2.
+  - Show button hints as standard pictograms.
+
   ## 0.2
   - Add a restricted capture mode beside Beacon.
   - Flash the companion firmware to the Devboard from the app.

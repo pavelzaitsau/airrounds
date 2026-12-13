@@ -36,30 +36,20 @@ python3 tools/mac/check_pcap.py path/to/capture.pcap \
   --bssid 02:00:00:00:00:01
 ```
 
-## Check an EAPOL handshake
+## Check a restricted capture
 
-Use `--eapol` with `--bssid` to check a raw 802.11 EAPOL capture. Every record
-must be an EAPOL-Key frame for the BSSID; the firmware writes nothing else, so
-any other record reports `unsupported`. The checker classifies each handshake
-message from the key-info flags and groups the frames by client, the non-BSSID
-address taken by the DS bits. It reports which messages the capture holds per
-client, numbered in order of first appearance. It prints no client MAC address
-and reads no nonce, MIC, or key data.
+Use `--eapol` with `--bssid` to check a restricted capture. What the check reads
+and verifies, and what it never reads, are in the restricted
+[handshake and deauthentication](../../docs/handshake-and-deauth.md#saved-handshake-frames)
+document. It prints no client MAC address.
 
 ```sh
 python3 tools/mac/check_pcap.py path/to/capture.pcap \
   --eapol --bssid 02:00:00:00:00:01
 ```
 
-The check reports the crackable message pairs per client. A pair is one ANonce
-frame (message 1 or 3) with one SNonce-and-MIC frame (message 2 or 4) from one
-client: M1+M2, M1+M4, M2+M3, or M3+M4, the hashcat `MESSAGE_PAIR` combinations.
-M1+M2 is also the active mode's crackable set. One such pair from a single
-client exits 0; the target with no pair exits 3. The check reads no nonce, MIC,
-or replay counter, so a reported pair means the two messages are present, not
-that the capture is proven crackable: the attacker still needs a nonzero SNonce,
-a nonzero MIC, matching replay counters, and the SSID. A pair from two different
-clients is not a pair.
+The exit codes are below. What the check reports, and the limits of that report,
+are in the restricted document above.
 
 | Result | Exit code | Meaning |
 | --- | --- | --- |

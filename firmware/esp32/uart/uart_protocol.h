@@ -263,7 +263,7 @@ private:
     bool finishReply(char (&reply)[replyCapacity], size_t used, Field verb, Code code) const {
         // A rejected reply carries no round fields: the longest round_status_mode reply fills the
         // budget, so a non-ok reply must leave aps, journal, interrupted, and mode off or overflow
-        // wireReplyCapacity. See docs/t11.md.
+        // wireReplyCapacity. See docs/handshake-and-deauth.md.
         const bool ok = code == Code::ok;
         const bool mode = ok && modeStatusQuery(verb);
         const bool journal = ok && journalQuery(verb);

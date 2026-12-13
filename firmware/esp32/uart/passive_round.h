@@ -162,7 +162,7 @@ public:
 private:
     // The point's budget per mode: Beacon allows up to 7 s of listening plus radio setup and
     // storage within 10 s; EAPOL waits for a client to join, so it gets 60 s, of which the mode
-    // keeps a 3 s save reserve. See docs/t11.md, "Timing".
+    // keeps a 3 s save reserve. See docs/handshake-and-deauth.md, "Timing".
     static constexpr uint64_t visitBudgetUs(uint8_t modeId) {
         return (modeId == eapolModeId || modeId == activeModeId) ? 60000000ULL : 10000000ULL;
     }

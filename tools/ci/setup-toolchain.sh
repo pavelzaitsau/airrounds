@@ -39,7 +39,7 @@ UV_CACHE_DIR="$flipper/uv-cache" uv pip install --python "$flipper/venv/bin/pyth
 archive="$flipper/flipper-z-f7-sdk-1.5.1.zip"
 curl -fsSL -o "$archive" \
     "https://update.flipperzero.one/builds/firmware/1.5.1/flipper-z-f7-sdk-1.5.1.zip"
-echo "dfde39df32ba8a9789b26afc1d702579ad8399a1c285770637cfe3287b2e2ffe  $archive" | sha256sum -c
+echo "dfde39df32ba8a9789b26afc1d702579ad8399a1c285770637cfe3287b2e2ffe  $archive" | shasum -a 256 -c
 "$flipper/venv/bin/ufbt" update --hw-target f7 --local "$archive"
 
 echo "AirRounds embedded toolchain ready under $tools"

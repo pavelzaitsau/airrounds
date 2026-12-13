@@ -161,6 +161,9 @@ enum class FlashPhase {
     failed
 };
 
+// Debug log tag. `log debug` on the Flipper CLI shows these lines; see docs/device-debugging.md.
+constexpr const char* logTag = "AirRounds";
+
 struct App {
     App(Storage* storageHandle, uint64_t nonce)
         : client(send, this, nonce)
@@ -171,7 +174,25 @@ struct App {
     static void send(void* context, const char* bytes, size_t count) {
         auto& app = *static_cast<App*>(context);
         furi_hal_serial_tx(app.serial, reinterpret_cast<const uint8_t*>(bytes), count);
+        const size_t shown = count > 0 && bytes[count - 1] == '\n' ? count - 1 : count;
+        FURI_LOG_D(logTag, "uart tx %.*s", static_cast<int>(shown), bytes);
     }
+
+    // Collects board reply bytes into lines for the debug log. A line longer than the buffer is
+    // logged in pieces; the protocol parser sees every byte either way.
+    void logReceived(uint8_t byte) {
+        if(byte == '\n' || wireLogLength == sizeof(wireLog)) {
+            FURI_LOG_D(logTag, "uart rx %.*s", static_cast<int>(wireLogLength), wireLog);
+            wireLogLength = 0;
+            if(byte == '\n') {
+                return;
+            }
+        }
+        wireLog[wireLogLength++] = byte >= ' ' && byte <= '~' ? static_cast<char>(byte) : '?';
+    }
+
+    char wireLog[uart::wireReplyCapacity]{};
+    size_t wireLogLength = 0;
 
     flipper::SessionClient client;
     flipper::ProfileStorage store;
@@ -1452,6 +1473,23 @@ void leaveScan(App& app) {
     }
 }
 
+// Logs the Beacons list in screen order, so a bench script knows how many Down presses reach a row
+// and which BSSID each row targets. Row 0 is the top row.
+void logNetworks(const App& app) {
+    for(size_t row = 0; row < app.networks.size(); ++row) {
+        char name[25];
+        app.networks.label(row, name);
+        const auto& target = app.networks.targetAt(row);
+        FURI_LOG_I(
+            logTag,
+            "scan row=%u bssid=%012" PRIx64 " channel=%u name=%s",
+            static_cast<unsigned>(row),
+            session::addressValue(target),
+            static_cast<unsigned>(target.channel),
+            name);
+    }
+}
+
 void startCapture(App& app, const session::Profile& profile, uint32_t now) {
     if(cardBlocks(app)) {
         go(app, Page::card);
@@ -1833,6 +1871,7 @@ void tick(void* context) {
             uart::TimedByte byte{};
             if(furi_message_queue_get(app.rx, &byte, 0) == FuriStatusOk && !damaged) {
                 app.client.receive(byte);
+                app.logReceived(byte.value);
             }
         }
         if((pending == Request::status || pending == Request::start || pending == Request::stop) &&
@@ -1854,6 +1893,7 @@ void tick(void* context) {
         if(app.page == Page::scan && app.scanStarted) {
             if(app.client.scanState() == uart::ScanState::complete) {
                 app.networks.replace(app.client.scanResults());
+                logNetworks(app);
                 app.scanStarted = false;
                 app.selectionLimit = false;
                 enterNetworks(app);

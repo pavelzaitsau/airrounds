@@ -95,6 +95,6 @@ These hashes identify this build; paths are relative to the repository root.
 
 No device was flashed and no physical radio/SD acceptance run was performed.
 Timing, power-loss recovery, actual card failures, and radio behavior remain
-bench checks under the [development plan](plan.md). The project currently has
+bench checks. The project currently has
 storage code and toolchain examples; these results do not claim a complete
 capture session is implemented or verified.

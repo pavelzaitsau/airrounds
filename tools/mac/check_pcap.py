@@ -18,7 +18,7 @@ RECEIPT = struct.Struct("<8sQI")
 RECEIPT_MAGIC = b"ARPCAP\x01\x00"
 # The hashcat MESSAGE_PAIR combinations an attacker can place: one ANonce frame (message 1 or 3)
 # with one SNonce-and-MIC frame (message 2 or 4) from the same client. M1+M2 is also the active
-# mode's crackable set (docs/t12-architecture.md); the rest are pairs the passive mode may catch.
+# mode's primary set (docs/handshake-and-deauth.md); the rest are pairs the passive mode may catch.
 # The check reports any of them as a success.
 CRACKABLE_PAIRS = ((1, 2), (1, 4), (2, 3), (3, 4))
 

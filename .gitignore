@@ -22,3 +22,6 @@ dist/
 /flipper/.vscode/compile_commands.json
 
 node_modules/
+
+# The bench allowlist of owned networks (tools/device); local to each machine.
+/tools/device/owned-networks.txt

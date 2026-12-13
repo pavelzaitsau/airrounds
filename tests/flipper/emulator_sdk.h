@@ -23,6 +23,14 @@
 #define RECORD_STORAGE "storage"
 #define RECORD_EXPANSION "expansion"
 
+// The app's debug log (FURI_LOG_*) goes nowhere in the emulator. A variadic function still
+// evaluates every argument, so the compiler sees the values the device build logs.
+namespace emu {
+inline void log(const char*, const char*, ...) {}
+} // namespace emu
+#define FURI_LOG_D(tag, ...) emu::log(tag, __VA_ARGS__)
+#define FURI_LOG_I(tag, ...) emu::log(tag, __VA_ARGS__)
+
 // The UI emulator force-includes this header, so the app guards out the on-device flash execution
 // (the boot GPIO, a worker thread, and the ROM loader over the UART) and the test drives the
 // stubbed flash through these flags.

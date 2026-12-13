@@ -1,0 +1,19 @@
+{
+  "env": {
+    "LLVM_BIN": "/opt/homebrew/opt/llvm/bin",
+    "CLANG_FORMAT": "/opt/homebrew/opt/llvm/bin/clang-format"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Edit|Write|NotebookEdit|Bash|Grep|Glob|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/restrict-handshake.js\""
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -7,8 +7,7 @@ round, the radio, the PCAP writer, or the journal. The requirement and the
 screens are in [Capture modes on Flipper](ui-ux/capture-modes.md). The wire
 format of the reserved commands is in the [UART protocol](uart.md#capture-modes).
 
-Phase T10 built steps R1 to R4 below, and phase T11 built step R5 with the EAPOL
-mode. Beacon behaves as before: the existing host tests pass unchanged, except
+Phase T10 built steps R1 to R4 below, and phase T11 built step R5. Beacon behaves as before: the existing host tests pass unchanged, except
 the menu and status checks that R4 and R5 update.
 
 ## Components after the refactoring
@@ -19,7 +18,7 @@ the menu and status checks that R4 and R5 update.
 | `BeaconMode` | `firmware/esp32/session/beacon_mode.h` | The T8 beacon capture. It wraps `PassiveSession` and changes none of its logic. |
 | Shared PCAP writer | `firmware/esp32/storage/pcap_record.h` | One sealed PCAP per visit, the frame-type check, and the closed-file receipt. |
 | `PassiveVisit` | `firmware/esp32/airrounds_uart/passive_visit.h` | Radio, receive filter, queue, card mount, journal, and scan. It calls the mode and the writer. |
-| `PassiveRound` | `firmware/esp32/uart/passive_round.h` | Visit order, round deadline, and point results. It takes the mode of a round and sets the per-mode budget: 10 s per point for Beacon, 60 s for EAPOL and for the active mode. |
+| `PassiveRound` | `firmware/esp32/uart/passive_round.h` | Visit order, round deadline, and point results. It takes the mode of a round and sets the per-mode budget: 10 s per point for Beacon, 60 s for the restricted capture modes. |
 | Mode descriptor | `flipper/capture_mode.h` | Labels, availability, and the meaning of success for each mode. |
 | Capture mode screen | `flipper/airrounds.cpp` | The menu item, the screen, the locks, and the local choice. |
 
@@ -36,8 +35,7 @@ graph TD
   Wire --> Round[PassiveRound]
   Round -->|VisitBackend| Visit[PassiveVisit: radio, filter, card, journal, scan]
   Visit -->|CaptureMode| Beacon[BeaconMode]
-  Visit -->|CaptureMode| Eapol[EapolMode]
-  Visit -->|CaptureMode, active build| Active[Active EAPOL]
+  Visit -->|CaptureMode| Restricted[Restricted capture modes]
   Visit --> Writer[Shared PCAP writer and receipt]
 ```
 
@@ -58,7 +56,7 @@ graph TD
 The mode owns the frame buffers. It sizes them at compile time, because the
 callback cannot allocate. A mode that needs more memory than the board has
 free must say so in its admission entry. The current firmware uses 54,256 of
-65,536 bytes of global RAM, including the EAPOL mode's four 512-byte buffers.
+65,536 bytes of global RAM, including the restricted modes' frame buffers.
 
 ### Frame types
 
@@ -87,7 +85,7 @@ covers the whole file. A set with zero records creates no file.
 
 The visit still owns one file: `visit-<boot>-<session>-<slot>.pcap`. The Mac
 check `tools/mac/check_pcap.py` accepts a beacon or a probe response for the
-BSSID, or with `--eapol` the EAPOL-Key handshake frames for it, led by one
+BSSID, or with `--eapol` the restricted capture frames for it, led by one
 optional beacon for the BSSID. A mode that saves other frames needs its own Mac
 criterion before its results count as verified.
 
@@ -112,8 +110,8 @@ or the card mount fails. The journal records the same result as the reply.
 `flipper/capture_mode.h` holds one `CaptureModeInfo` per mode: the label of
 every slot in the scan path, the meaning of success, the wire ID, and two
 flags. `implied` marks a mode that every board supports. `implemented` marks
-a mode the app can run. Beacon is both. EAPOL is implemented but not implied, so
-the screen offers it only once the board lists it. The active EAPOL mode fills
+a mode the app can run. Beacon is both. A restricted mode is implemented but not implied, so
+the screen offers it only once the board lists it. The active restricted mode fills
 Todo B. The app marks it implemented but not implied, so the screen offers it only
 on a board that lists it, which only the opt-in active build does. A default-build
 board does not list it, so the screen shows the slot with **Soon**.
@@ -129,8 +127,8 @@ and the chosen mode until the first such reply names it. `boardModes` returns th
 IDs the board lists. Both live in `flipper/airrounds.cpp`.
 
 The progress counter counts a point as a success by the mode's meaning:
-`savedPoints` counts `saved` for a frame-found mode such as Beacon or EAPOL, and
-digit `5` (`absence_confirmed`) for a future absence mode.
+`savedPoints` counts `saved` for a frame-found mode such as Beacon or a restricted
+capture mode, and digit `5` (`absence_confirmed`) for a future absence mode.
 
 ## Protocol reservation
 
@@ -169,9 +167,9 @@ the mode is built. A mode without an entry stays unavailable.
 - Target: confirm that the mode drops every frame whose BSSID is not the
   access point it is visiting, as Beacon does in `PassiveSession::receive`.
 - Payload: state that the mode decrypts nothing and derives no key. A mode may
-  save handshake frames on an own or permitted network, for research use,
+  save sensitive frames on an own or permitted network, for research use,
   receive-only, and with no decryption. It saves only the raw frame bytes. Raw
-  handshake frames carry key-derived values, so the entry states how
+  sensitive frames carry key-derived values, so the entry states how
   [acceptable use](acceptable-use.md#capture-modes-in-scope) treats them.
 - Evidence: define what the Mac checks for a success. For an absence mode,
   define the evidence of absence; see [Open questions](#open-questions).
@@ -179,135 +177,16 @@ the mode is built. A mode without an entry stays unavailable.
   writing, under the scope and limits in [acceptable use](acceptable-use.md).
 - Active transmit, for an active mode only: state the frame it transmits, the
   target selection, the burst size, the per-round cap, the auto-stop and
-  kill-switch behaviour, and the audit record. Confirm the transmit is a targeted
-  unicast deauthentication frame only, under
+  kill-switch behaviour, and the audit record. Confirm the transmit complies with
   [active operation](acceptable-use.md#active-operation).
 
-### EAPOL mode
+### Restricted capture modes
 
-The mode records the EAPOL-Key frames of the WPA 4-way handshake for the round's
-target access point.
-
-- **Receive only.** The mode needs no transmission. The contract has no transmit
-  call, and the mode adds none. It waits for a client to join on its own and
-  records the handshake the join produces. It never forces a reconnect.
-- **Frame types.** The mode declares `dataFrames` only. An EAPOL frame is a data
-  frame that carries the IEEE 802.1X ethertype `0x88 0x8e` after its LLC/SNAP
-  header. The receive filter passes `WIFI_PROMIS_FILTER_MASK_DATA`. The mode
-  needs no management or control frames.
-- **Records.** The mode saves a chain of one to four frames, one per handshake
-  message held. Each frame buffer is 512 bytes, and the mode keeps four of them,
-  so the chain costs 2,048 bytes of static RAM plus the per-message size and
-  timestamp. The mode drops a frame larger than 512 bytes and never truncates it,
-  so the PCAP never holds a partial record. `make embedded` is the memory gate.
-- **Identifiers.** The PCAP holds the whole EAPOL frames, so the target BSSID,
-  the client MAC address, and the EAPOL-Key fields reach the card. The journal
-  records the target BSSID and the channel, as for Beacon. The Flipper screen
-  shows the per-point result label only. No client MAC address reaches the
-  screen.
-- **Target.** The mode drops every frame whose BSSID, taken by the DS bits, is
-  not the access point the visit targets. It drops a 4-address WDS frame, which
-  has no single BSSID.
-- **Payload.** The mode decrypts nothing and derives no key, PMK, PTK, PMKID, or
-  passphrase. It saves only the raw frame bytes. Those bytes carry key-derived
-  values: message 1 can carry the PMKID, and messages 2 to 4 carry the MIC.
-  Either value allows an offline guess of the passphrase, so
-  [acceptable use](acceptable-use.md#capture-modes-in-scope) treats the capture
-  as being as sensitive as the passphrase, and
-  [data handling](acceptable-use.md#data-handling) governs it.
-- **Evidence.** A point succeeds when the mode saves at least one EAPOL-Key frame
-  for the target; the point result `saved` reports that saved frame, not a
-  completed join. The Mac check `tools/mac/check_pcap.py --eapol` confirms that
-  every saved frame is an EAPOL-Key frame for the target BSSID. It reports which
-  handshake messages the file holds per client, and whether one client completed
-  a join.
-- **Legal basis.** An own network, or a network whose owner permits the test in
-  writing, under the scope and limits in [acceptable use](acceptable-use.md).
-
-### Active EAPOL mode
-
-The mode transmits a targeted unicast deauthentication frame to force a client
-off the round's target access point, then records the EAPOL-Key frames of the
-rejoin. It fills the Todo B slot. It exists only in the opt-in active build; the
-default build excludes it. The requirements are in [T12](t12.md).
-
-- **Transmission.** The mode transmits, unlike every passive mode. It sends a
-  unicast deauthentication frame to one client of the target access point. The one
-  `esp_wifi_80211_tx` call site lives in a reviewed file outside the default gate's
-  `firmware/esp32/` scan root, compiled only into the opt-in active build. The
-  architecture stage adds the transmit primitive to a `ModeContext`, through the R6
-  `poll` call; the current contract has no transmit call.
-- **Target client.** The mode learns the target client passively, and only from an
-  uplink data frame of the target access point: ToDS set and FromDS clear, so the
-  client is the transmitter address (addr2). A transmitter address is always an
-  individual address, so the target is never a group address. The mode rejects a
-  candidate that is group-addressed, equal to the target BSSID, or all zero. It
-  ignores downlink, IBSS, and WDS frames for selection. It deauthenticates that one
-  client only, and never broadcasts.
-- **Capture before transmit.** The mode checks for a captured handshake before it
-  arms the burst. A client already mid-join, whose EAPOL-Key frame arrives before
-  the burst fires, suppresses the transmit: the mode captures it with no transmit.
-  No qualifying client within the budget means no target, no transmit, and a
-  `not_observed` result. The mode cannot deauthenticate a client it never saw.
-- **Transmit bounds.** The mode sends a burst of 3 deauthentication frames, 100 ms
-  apart. If no EAPOL-Key frame arrives within 5 s, it sends one more burst, for at
-  most 2 bursts per visit. A per-round cap of 30 frames, for 5 points at 2 bursts of
-  3 frames, bounds a whole round. The burst size, the re-burst wait, the per-visit
-  burst count, and the per-round cap are compile-time constants, not operator
-  settings.
-- **Auto-stop and kill.** The mode stops transmitting once it records any
-  EAPOL-Key frame for the target, within one poll cycle. Auto-stop gates the transmit only; the capture
-  runs for the rest of the budget, so messages 2 to 4 arrive passively. A
-  deauthentication frame sent during the handshake would abort it, so the mode must
-  not transmit once a handshake has begun. A stop request from Flipper ends the
-  transmit at once.
-- **Early finish.** The visit ends as soon as it holds a crackable set for the
-  target: message 1 carrying a PMKID, or messages 1 and 2 from one client. The
-  round then moves to the next network and shares the remaining time. This exits
-  earlier than the passive EAPOL rule, which waits for messages 3 and 4, so a round
-  of several networks finishes sooner. The mode overrides `done()` for this rule,
-  and still saves every message it captured before the exit.
-- **Timing.** The mode uses the 60 s point budget of passive EAPOL. The burst runs
-  in the first second. The rest of the budget captures the rejoin.
-- **Frame types.** The mode declares `managementFrames | dataFrames`, unlike passive
-  EAPOL, which declares `dataFrames` only. The receive filter passes
-  `WIFI_PROMIS_FILTER_MASK_MGMT` and `WIFI_PROMIS_FILTER_MASK_DATA`. It needs the
-  data frames for the handshake and the management frames for the target's beacon.
-  The beacon carries the SSID, which hcxpcapngtool needs to recover the PMK; without
-  the beacon in the same file the handshake is uncrackable.
-- **Records.** The mode saves one validated beacon for the target, when it saw one,
-  as the first record, then the EAPOL-Key chain of one to four frames. The beacon
-  travels with the handshake so the SSID reaches the attacker's tool. The beacon
-  buffer adds one snap length (2304 bytes) of RAM, in the active build only. The
-  mode does not save the frames it transmits; the journal records those instead.
-- **Identifiers.** The PCAP holds the leading beacon and the handshake frames, so
-  the target BSSID, the SSID, the client MAC address, and the EAPOL-Key fields reach
-  the card. The transmitted deauthentication frame never reaches the PCAP:
-  `session::parseBeacon` retains only a beacon (frame control `0x80`) for the target
-  BSSID, so a deauthentication frame (`0xc0`) is never retained; the writer's own
-  beacon gate (`isBroadcastBeacon`) independently refuses any management record that
-  is not a broadcast beacon; and `check_pcap.py --eapol` accepts only one leading
-  beacon and rejects any other management record. The journal holds the transmit
-  audit: the reason code, the
-  frame count, the target BSSID, the target client MAC address, and a timestamp per
-  transmitted frame. No client MAC address reaches the Flipper screen.
-- **Target.** The mode drops every received frame whose BSSID is not the target,
-  as passive EAPOL does, and it transmits only to a client of the target.
-- **Payload.** The mode decrypts nothing and derives no key. It saves only the raw
-  handshake frame bytes. The deauthentication frame carries no key material: it is
-  a fixed 26-byte management frame with a reason code, built from the IEEE 802.11
-  standard.
-- **Evidence.** A point succeeds when the mode saves at least one EAPOL-Key frame
-  for the target, as passive EAPOL. `saved` means at least one EAPOL-Key frame, not
-  a complete handshake; `check_pcap.py --eapol` reports whether a client completed a
-  join. A client that ignores the deauthentication under 802.11w, or reassociates
-  without a full 4-way handshake, produces no handshake, which is `not_observed`,
-  not an error. The architecture stage defines the Mac check that verifies the
-  journal transmit audit.
-- **Legal basis.** An own network, or a network whose owner permits active
-  transmission in writing, under
-  [active operation](acceptable-use.md#active-operation). The operator attestation
-  precedes the round.
+The admission entries for the passive restricted mode and the active mode are
+restricted. They moved to the
+[restricted capture document](handshake-and-deauth.md), which an agent opens only
+with the author's explicit consent. Each entry answers every item of the
+[admission checklist](#admission-checklist) for its mode.
 
 ## Invariants
 
@@ -324,21 +203,21 @@ relies on. The active build confines its one transmit path instead; see
   gate variant proves no other file transmits. The active build opens the radio in
   `WIFI_MODE_STA`, confined to `firmware/active/`, so the interface exists for the
   transmit; the default build never leaves `WIFI_MODE_NULL`. The
-  [hardware bench](t12.md#hardware-bench) confirms the transmit.
+  [hardware bench](handshake-and-deauth.md#hardware-bench) confirms the transmit.
 - The receive filter passes the declared frame types only. For Beacon and
   for the scan it passes management frames only, as before.
 - `onFrame` runs under `receiveLock_` in the Wi-Fi callback. A mode that
   needs work outside the callback gets a `poll` call with step R6, not
-  callback time. The active mode drives its timed deauthentication transmit from
+  callback time. The active mode drives its timed transmit from
   `poll`, never from `onFrame`.
 
-A future passive mode may capture handshake frames under the four limits in
+A future passive mode may capture sensitive frames under the four limits in
 [acceptable use](acceptable-use.md). The no-transmit and `WIFI_MODE_NULL`
 invariants above hold for such a mode too. The active mode (Todo B) is the
-exception: it transmits a targeted deauthentication frame in a separate opt-in
+exception: it transmits a targeted frame in a separate opt-in
 build, under [active operation](acceptable-use.md#active-operation). The
-[active EAPOL mode](#active-eapol-mode) entry and the default-build scoping above
-define it. See [T12](t12.md).
+[restricted capture document](handshake-and-deauth.md) and the default-build
+scoping above define it. See [T12](t12.md).
 
 ## Implementation steps
 
@@ -349,10 +228,10 @@ define it. See [T12](t12.md).
 | R3 | Built in T10 | The Flipper descriptor and labels from it. The screens show the same Beacon labels. |
 | R4 | Built in T10 | The **Capture mode** menu item, the menu scroll, the screen, its locks, and the reset of point results on a change. The UI emulator checks the menu, the screen, and the Board state unknown and Session active locks. `capture_mode_labels_test.cpp` checks every row of the lock table, including Scan active, which no screen can reach while a scan runs. |
 | R5 | Built in T11 | Feature bit 5, `modes`, the `mode` tail, `round_status_mode`, digit `5`, **Mode pending**, and the return to Beacon. |
-| R6 | Planned in T12 | `poll(nowUs, context)` for work outside the callback, and a `ModeContext` with `tune(channel)` and `note(key, value)`. Time spent in `tune` counts against the point budget and the T8 fair share. The active EAPOL mode is the first mode that needs R6: `ModeContext` gains a transmit primitive for the deauthentication burst. |
+| R6 | Planned in T12 | `poll(nowUs, context)` for work outside the callback, and a `ModeContext` with `tune(channel)` and `note(key, value)`. Time spent in `tune` counts against the point budget and the T8 fair share. The active restricted mode is the first mode that needs R6: `ModeContext` gains a transmit primitive for its burst. |
 
-T11 built R5 with the EAPOL mode. R6 comes with the active EAPOL mode in T12,
-which transmits its deauthentication burst from `poll`, outside the receive
+T11 built R5. R6 comes with the active restricted mode in T12,
+which transmits its burst from `poll`, outside the receive
 callback.
 
 ## Hardware check
@@ -399,6 +278,6 @@ T11 built these; they run under `make check`.
 
 | Question | Needed before |
 | --- | --- |
-| The name and the behaviour of Todo B | Resolved: the [active EAPOL mode](#active-eapol-mode) fills it. |
+| The name and the behaviour of Todo B | Resolved: the active restricted mode fills it; see [handshake and deauth](handshake-and-deauth.md). |
 | Cross-round dedup of captured networks | Deferred: within-round no-repeat covers the main case, and re-running a profile is an explicit operator choice. |
 | The evidence that the Mac checks for a confirmed absence | The first absence mode |

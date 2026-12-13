@@ -215,9 +215,9 @@ status read, a failed version read does not count as a lost link.
 
 Both `start` and `round` use the same listening limits. The round deadline is
 the per-mode budget times the number of points, measured from the time the board
-accepts the round: 10 s per point in Beacon mode, 60 s in EAPOL mode. In Beacon
+accepts the round: 10 s per point in Beacon mode, 60 s in a restricted capture mode. In Beacon
 mode a visit starts with up to 5 s and can extend to 7 s for new observations;
-those windows are Beacon only. An EAPOL point listens up to its share minus a
+those windows are Beacon only. A restricted-mode point listens up to its share minus a
 3 s save reserve.
 See the [ESP32 guide](../firmware/esp32/README.md#run-a-round-over-uart)
 for the rule that decides when a Beacon observation is new.
@@ -284,10 +284,10 @@ why the mode travels only in new commands.
 | Item | Rule |
 | --- | --- |
 | Feature bit 5 (`20`) | The board supports capture modes. A board advertises it exactly when it has a scan. One bit covers every mode. |
-| `modes` | Read command, scope zero, no arguments. The OK reply appends `modes 02 00 01`: a count, then Beacon `00` and EAPOL `01`, two hex digits each. The opt-in active build appends `modes 03 00 01 02`, which adds the active mode `02`; the default build never lists `02`. |
+| `modes` | Read command, scope zero, no arguments. The OK reply appends `modes 02 00 01`: a count, then Beacon `00` and a restricted mode `01`, two hex digits each. The opt-in active build appends `modes 03 00 01 02`, which adds a second restricted mode `02`; the default build never lists `02`. |
 | `mode <id>` | Optional tail at the end of `round`, only with bit 5. Without it, and for `start`, the round is Beacon. An ID the board does not list returns `bad_request`. A board without bit 5 returns `bad_request` for a `mode` tail and a `modes` read. |
 | `round_status_mode` | Read command with bit 5, like `round_status_detail`. It inserts `mode <id>` after the optional `journal` and `interrupted` fields, just before `aps`. |
-| Result digit `5` | `absence_confirmed`. It appears only in `round_status_mode` replies. The EAPOL mode never returns it. |
+| Result digit `5` | `absence_confirmed`. It appears only in `round_status_mode` replies. A restricted capture mode never returns it. |
 
 A retry of the same session with another mode, Beacon included, returns
 `conflict`.

@@ -7,27 +7,25 @@ without defining them. The phase also moves Beacon behind a capture-mode
 contract in the firmware and the app, with no change to its behaviour.
 
 In the shipped default build AirRounds stays receive-only, and a capture mode
-never transmits. Phase T10 does not add handshake capture, deauthentication,
+never transmits. Phase T10 does not add the restricted capture modes,
 injection, or traffic decryption. Injection and traffic decryption stay outside
-AirRounds. The one transmit path is the separate opt-in active mode, which sends
-a targeted deauthentication frame; see
+AirRounds. The one transmit path is the separate opt-in active mode; see
 [active operation](../acceptable-use.md#active-operation). A later passive mode
-may add handshake capture under the four limits in [acceptable use][aup-modes].
+may add a restricted capture mode under the four limits in [acceptable use][aup-modes].
 See [Security and permitted use](#security-and-permitted-use).
 
 The [capture modes design](../capture-modes-design.md) describes the
 refactoring, the mode contract, and the admission checklist for a new mode.
 
-[Scan and capture workflow][scan-flow] · [UART protocol][uart] ·
-[Project plan][plan]
+[Scan and capture workflow][scan-flow] · [UART protocol][uart]
 
 ## Approved design
 
 The operator keeps the scan workflow and gets a **Capture mode** item in the
-main menu. The modes are **Beacon**, **EAPOL** (added in T11), and **Deauth**
-(added in T12). The app offers **EAPOL** and **Deauth** only once the board lists
-them, and only the opt-in active build lists **Deauth**, so a default board shows
-it with **Soon**. A round runs in one mode from start to finish.
+main menu. The modes are **Beacon** and two restricted capture modes; see the
+[restricted capture document](../handshake-and-deauth.md). The app offers a
+restricted mode only once the board lists it, and only the opt-in active build
+lists the active mode, so a default board shows it with **Soon**. A round runs in one mode from start to finish.
 
 A capture mode owns its labels and the meaning of its result. A future mode
 can define success as a frame found or as an absence confirmed without a
@@ -45,8 +43,8 @@ frames. It can save one frame or a chain of related frames from one visit.
 | The mockup `scan-prototype.html`, its logic module, and its test | Any transmission or decryption |
 | The refactoring that puts Beacon behind a mode interface, and the **Capture mode** screen in the app | |
 
-The EAPOL mode, the protocol commands behind feature bit 5, and the Mac check
-`--eapol` criterion were out of T10 scope and are built in T11; see
+The restricted capture mode, the protocol commands behind feature bit 5, and the
+Mac check `--eapol` criterion were out of T10 scope and are built in T11; see
 [T11](../t11.md).
 
 ## Main menu
@@ -63,8 +61,8 @@ The scan menu gains one item. The order is **Scan area**, **Capture mode**,
 
 ## Capture mode screen
 
-The screen has the heading **Capture mode** and three rows: **Beacon**,
-**EAPOL**, and **Deauth**.
+The screen has the heading **Capture mode** and three rows: **Beacon** and the
+two restricted modes.
 
 - A `*` marker stands before the current mode, wherever the focus is.
 - An unavailable mode shows **Soon** at the right of its row.
@@ -101,8 +99,8 @@ Down do not clear it. **Not available yet** clears at the next key press.
 - The local choice sets the mode of the next Start only. The round keeps that
   mode from start to finish.
 - The labels and the result meaning of a running or finished round come from
-  the mode that the board reports. An app reopened during an EAPOL round shows
-  EAPOL labels, not Beacon labels. The app treats a board without the
+  the mode that the board reports. An app reopened during a restricted-mode round
+  shows that mode's labels, not Beacon labels. The app treats a board without the
   capture-mode capability as Beacon. If the board reports a mode that the app
   does not know, the screens use the neutral labels in the table below.
 - **Scan area** always listens for beacons, whatever the mode.
@@ -148,22 +146,24 @@ Down do not clear it. **Not available yet** clears at the next key press.
   beacon has its PCAP and receipt. A point without a beacon produces no file
   today, so the form of that evidence is an open question.
 
-| Label slot | Beacon | EAPOL | Neutral, for an unknown mode |
-| --- | --- | --- | --- |
-| List heading | **Beacons** | **Handshakes** | **Points** |
-| Row success | **Saved** | **Saved** | **Done** |
-| Row miss | **Not seen** | **Not seen** | **No result** |
-| Progress rows | **Listening**, **Saving** | **Listening**, **Saving** | **Listening**, **Saving** |
-| Progress counter | **Captured 1/3** | **Captured 1/3** | **Done 1/3** |
-| Result success | **Captured** | **Captured** | **Done** |
-| Result miss | **Not seen** | **Not seen** | **No result** |
-| Detail success | **Captured to board SD** | **Handshake to board SD** | **Done** |
-| Detail miss | **Point not seen** | **No handshake** | **No result** |
+| Label slot | Beacon | Neutral, for an unknown mode |
+| --- | --- | --- |
+| List heading | **Beacons** | **Points** |
+| Row success | **Saved** | **Done** |
+| Row miss | **Not seen** | **No result** |
+| Progress rows | **Listening**, **Saving** | **Listening**, **Saving** |
+| Progress counter | **Captured 1/3** | **Done 1/3** |
+| Result success | **Captured** | **Done** |
+| Result miss | **Not seen** | **No result** |
+| Detail success | **Captured to board SD** | **Done** |
+| Detail miss | **Point not seen** | **No result** |
 
-The EAPOL **Captured** result reports that the board saved at least one EAPOL-Key
-frame for the target. It does not claim a completed join; the Mac check owns that
-judgement. The **Deauth** mode uses the same labels as **EAPOL**; it forces the
-rejoin that produces the handshake. See [active operation](../acceptable-use.md#active-operation).
+The restricted capture modes supply their own label slots. Those labels and their
+meaning of success are in the [restricted capture document](../handshake-and-deauth.md).
+
+The restricted modes' result labels and their meaning are in the
+[restricted capture document](../handshake-and-deauth.md). See
+[active operation](../acceptable-use.md#active-operation).
 
 Each point result maps to a label slot by the mode's meaning of success:
 
@@ -214,18 +214,17 @@ it is built.
 - Moving Beacon behind the mode interface does not change its behaviour. The
   5-second and 7-second windows, the 10-second budget per point, and the PCAP
   and journal formats stay unchanged in T10. Firmware v0.1 moved the journal to
-  format v2; T11 moved it to v3 and added the EAPOL mode with a 60-second budget
-  per point. The 5-second and 7-second windows are Beacon only.
+  format v2; T11 moved it to v3 and added a restricted capture mode with a
+  60-second budget per point. The 5-second and 7-second windows are Beacon only.
 
 ## Open questions
 
-- The former **Todo B** slot is now the **Deauth** mode (T12).
+- The former **Todo B** slot is now the active restricted mode (T12).
 - The evidence for a confirmed absence is undefined. The design document
   defines it before the first mode of that kind is built.
 
 [scan-flow]: scan-flow.md
 [scan-flow-labels]: scan-flow.md#status-labels
 [uart]: ../uart.md
-[plan]: ../plan.md
 [t9-gap]: ../t9.md#security-assurance-gap
 [aup-modes]: ../acceptable-use.md#capture-modes-in-scope

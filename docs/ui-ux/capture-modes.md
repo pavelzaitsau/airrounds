@@ -23,7 +23,7 @@ refactoring, the mode contract, and the admission checklist for a new mode.
 
 The operator keeps the scan workflow and gets a **Capture mode** item in the
 main menu. The modes are **Beacon** and two restricted capture modes; see the
-[restricted capture document](../handshake-and-deauth.md). The app offers a
+[restricted capture document](../restricted-capture.md). The app offers a
 restricted mode only once the board lists it, and only the opt-in active build
 lists the active mode, so a default board shows it with **Soon**. A round runs in one mode from start to finish.
 
@@ -159,10 +159,10 @@ Down do not clear it. **Not available yet** clears at the next key press.
 | Detail miss | **Point not seen** | **No result** |
 
 The restricted capture modes supply their own label slots. Those labels and their
-meaning of success are in the [restricted capture document](../handshake-and-deauth.md).
+meaning of success are in the [restricted capture document](../restricted-capture.md).
 
 The restricted modes' result labels and their meaning are in the
-[restricted capture document](../handshake-and-deauth.md). See
+[restricted capture document](../restricted-capture.md). See
 [active operation](../acceptable-use.md#active-operation).
 
 Each point result maps to a label slot by the mode's meaning of success:

@@ -1,4 +1,4 @@
-# AirRounds handshake capture and active deauthentication
+# AirRounds restricted capture
 
 > **Restricted document — read only with the author's explicit consent.**
 > This file holds the sensitive detail of WPA handshake (EAPOL M1–M4) capture
@@ -30,7 +30,7 @@ project, so it is gated:
 [AGENTS.md](../AGENTS.md#restricted-documents) records the same rule for the
 tools that read it.
 
-## Handshake capture (EAPOL M1–M4)
+## Restricted capture sequence
 
 The EAPOL mode captures the four EAPOL frames of the WPA 4-way handshake,
 messages M1 to M4. Handshake capture shows what an attacker could collect toward
@@ -54,7 +54,7 @@ the authorized target network. Client MAC addresses never reach the Flipper
 screen. Targeting a third party, or collecting their credentials, traffic, or
 location, stays prohibited.
 
-## Saved handshake frames
+## Saved capture frames
 
 Raw handshake frames contain key-derived values. EAPOL message M1 can carry the
 PMKID, and messages M2 to M4 carry the MIC. Either value allows an offline guess

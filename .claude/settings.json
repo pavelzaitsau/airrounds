@@ -6,7 +6,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Read|Edit|Write|NotebookEdit|Bash|Grep|Glob|Task",
+        "matcher": "Read|Edit|Write|NotebookEdit|Bash|Grep|Glob|Agent|Task|mcp__terminal__run_in_terminal|mcp__MacOS-MCP__Shell",
         "hooks": [
           {
             "type": "command",

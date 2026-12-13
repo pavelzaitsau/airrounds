@@ -2,7 +2,7 @@
 
 docs/acceptable-use.md names this test as the automated check that no transmit
 path reaches the firmware. The no-transmission property the T9 security
-assurance gap relies on rests on it. See docs/handshake-and-deauth.md, "Receive-only test".
+assurance gap relies on rests on it. See docs/restricted-capture.md, "Receive-only test".
 
 The gate uses an allowlist, not a denylist: every Wi-Fi radio identifier the
 firmware names must be on the list below, and any other radio call or any

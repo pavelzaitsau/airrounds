@@ -125,7 +125,7 @@ capture on the card.
   board available.
 
 The attestation prompt is new to T13 and specific to an active flash. The
-[active descriptor](handshake-and-deauth.md#flipper-descriptor) kept no on-device
+[active descriptor](restricted-capture.md#flipper-descriptor) kept no on-device
 attestation, because the operator attestation was a policy step. An active build
 flashes a transmit image, so the flash flow adds the on-device confirm. The
 public passive release never shows it.

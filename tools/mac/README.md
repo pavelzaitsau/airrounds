@@ -40,7 +40,7 @@ python3 tools/mac/check_pcap.py path/to/capture.pcap \
 
 Use `--eapol` with `--bssid` to check a restricted capture. What the check reads
 and verifies, and what it never reads, are in the restricted
-[handshake and deauthentication](../../docs/handshake-and-deauth.md#saved-handshake-frames)
+[restricted capture](../../docs/restricted-capture.md#saved-capture-frames)
 document. It prints no client MAC address.
 
 ```sh
@@ -53,13 +53,13 @@ are in the restricted document above.
 
 | Result | Exit code | Meaning |
 | --- | --- | --- |
-| `valid`, `EAPOL` | 0 | All requested checks passed; with `--eapol`, one client holds a crackable message pair |
+| `valid`, `EAPOL` | 0 | All requested checks passed; with `--eapol`, one client holds a complete message pair |
 | `truncated` | 1 | A header or record ends early, or the receipt expects more bytes |
 | `damaged` | 1 | An invalid field, empty capture, or receipt mismatch |
 | `unsupported` | 1 | The checker cannot handle the format, link type, or record size, or a record is not an EAPOL-Key frame for the BSSID |
 | `read error` | 1 | The checker could not open or read an input file |
 | Usage error | 2 | The command has an invalid or missing argument, or `--eapol` without `--bssid` |
-| `not observed`, `no crackable pair` | 3 | The capture passed the file checks, with no usable record for the BSSID, or no client holds a crackable message pair |
+| `not observed`, `no complete pair` | 3 | The capture passed the file checks, with no usable record for the BSSID, or no client holds a complete message pair |
 
 ## Reproduce T3 on a Mac
 

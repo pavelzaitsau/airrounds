@@ -27,7 +27,7 @@ struct RadioNeeds {
 
 // A transmit sink for an active mode. The default build injects none, so transmit stays absent
 // there. The active build injects one whose implementation holds the sole raw transmit call, in
-// firmware/active/, outside the default receive-only gate. See docs/handshake-and-deauth.md.
+// firmware/active/, outside the default receive-only gate. See docs/restricted-capture.md.
 class Transmitter {
 public:
     virtual bool send(const uint8_t* frame, size_t len) = 0;

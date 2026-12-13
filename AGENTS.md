@@ -28,10 +28,11 @@ A search for `deauth`, `eapol`, `pmkid`, `handshake`, or `crack` surfaces the sa
 detail across files and needs the same consent.
 
 For Claude Code, the `.claude/hooks/restrict-handshake.js` PreToolUse hook lists
-the exact files and enforces this: it prompts the author before any read, edit, or
-search of them. Other agents follow this section. When you add a file to
-`firmware/active/` or `tests/active/`, or one named for a technique above, add it
-to that hook's list.
+the exact files and enforces this: it denies any read, edit, or search of them
+unless the author sets `AIRROUNDS_ALLOW_CRITICAL=1` for the session, which grants
+the explicit per-session consent this section requires. Other agents follow this
+section. When you add a file to `firmware/active/` or `tests/active/`, or one
+named for a technique above, add it to that hook's list.
 
 ## Git branch names
 

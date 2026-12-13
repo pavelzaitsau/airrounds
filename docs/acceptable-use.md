@@ -10,8 +10,7 @@ author's statement of purpose, not a condition on the license, as
 source of truth for who may run AirRounds, where, and under which limits. Every
 other document defers to it.
 
-The sensitive detail of the restricted capture modes lives in the restricted
-[handshake and deauthentication](handshake-and-deauth.md) document. That document
+The sensitive detail of the restricted capture modes lives in the [restricted capture](restricted-capture.md) document. That document
 is for the author, and agents read it only with the author's explicit consent in
 the current session.
 
@@ -66,8 +65,7 @@ and does not encourage any. The Mac tool `tools/mac/check_pcap.py` checks a
 transferred capture. It verifies the file structure and the receipt. With
 `--bssid`, it confirms that the file holds a beacon from that access point and
 reports its SSID.
-The restricted-mode capture checks, and what they read, are in the restricted
-[handshake and deauthentication](handshake-and-deauth.md#saved-handshake-frames)
+The restricted-mode capture checks, and what they read, are in the [restricted capture](restricted-capture.md#saved-capture-frames)
 document. Decryption and key derivation stay prohibited; see
 [Prohibited use](#prohibited-use).
 
@@ -78,8 +76,7 @@ the author add more advanced modes later, each under the same four limits below.
 See the [capture modes design](capture-modes-design.md#admission-checklist) for
 the contract and the admission checklist a new mode must pass.
 
-The restricted capture mode's detail, and its sensitivity, are in the restricted
-[handshake and deauthentication](handshake-and-deauth.md#handshake-capture-eapol-m1m4)
+The restricted capture mode's detail, and its sensitivity, are in the [restricted capture](restricted-capture.md#restricted-capture-sequence)
 document.
 
 The restricted capture modes are in scope only under all four limits below. The
@@ -184,9 +181,9 @@ confinement has its own safeguards in [active operation](#active-operation).
 | No transmit call | The firmware source holds no frame-transmit call such as `esp_wifi_80211_tx`. | A search of `firmware/esp32/` finds none; [capture modes design, Invariants](capture-modes-design.md#invariants) |
 | Build gate | A host test fails the build when `firmware/esp32/**` contains a transmit call or a non-`WIFI_MODE_NULL` radio mode, through an allowlist of the radio calls the firmware uses. | `tests/mac/test_receive_only.py` |
 | Declared frame types only | The receive filter and the PCAP writer pass only the frame types a mode declares. | `PassiveVisit::receiveFilter` in `passive_visit.h`; `writePcapRecords` in `firmware/esp32/storage/pcap_record.h` |
-| Data writer gate | A second, independent check keyed off the declared data type requires every data record to carry the declared data ethertype, so a parser defect in the mode cannot save another data frame. | `containsEapolEthertype` in `firmware/esp32/storage/pcap_record.h` |
+| Data writer gate | A second, independent check keyed off the declared data type requires every data record to carry the declared data ethertype, so a parser defect in the mode cannot save another data frame. | The writer ethertype gate; detail in the [restricted capture](restricted-capture.md#writer-defence-in-depth) document. |
 | Beacon writer gate | A second, independent check keyed off the declared management type requires every management record to be a broadcast beacon, so a parser defect in a mode cannot save another management frame, such as a transmitted frame. | `isBroadcastBeacon` in `firmware/esp32/storage/pcap_record.h` |
-| Visited access point only | Beacon and the restricted modes drop every frame whose BSSID is not the access point they are visiting. | `PassiveSession::receive` in `firmware/esp32/session/passive_session.h`; the restricted mode's receive filter, in the restricted [handshake and deauthentication](handshake-and-deauth.md) document; [admission checklist](capture-modes-design.md#admission-checklist) for new modes |
+| Visited access point only | Beacon and the restricted modes drop every frame whose BSSID is not the access point they are visiting. | `PassiveSession::receive` in `firmware/esp32/session/passive_session.h`; the restricted mode's receive filter, in the [restricted capture](restricted-capture.md) document; [admission checklist](capture-modes-design.md#admission-checklist) for new modes |
 | Scan writes no capture | A scan keeps beacons for the scan list and never mounts the microSD card. | `PassiveVisit::startScan`, `pollScan`, and `finishScan` in `passive_visit.h` |
 
 ## Known limits
@@ -215,8 +212,7 @@ The active mode is the one part of AirRounds that transmits, in a separate opt-i
 build. The shipped default build has no active mode and no transmit path. The
 full behaviour of the active mode is restricted.
 
-The full active-mode policy is in the restricted
-[handshake and deauthentication](handshake-and-deauth.md#active-operation)
+The full active-mode policy is in the [restricted capture](restricted-capture.md#active-operation)
 document: its transmit limits, the operator attestation, the legal and regulatory
 exposure, the transmit-confinement safeguards, and the reuse note. The author
 reads that document with explicit consent.

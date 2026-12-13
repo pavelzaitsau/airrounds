@@ -34,7 +34,7 @@ enum class State {
     error
 };
 // absence_confirmed (digit 5) is a per-point result only round_status_mode carries; the board
-// never sends it in T11. See docs/handshake-and-deauth.md, "Client reply parser".
+// never sends it in T11. See docs/restricted-capture.md, "Client reply parser".
 enum class Outcome {
     none = 0,
     not_observed = 1,

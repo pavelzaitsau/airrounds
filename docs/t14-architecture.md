@@ -102,7 +102,7 @@ The fixed RAM buffer in `PassiveVisit` is sized by `static_assert` to the
 largest capture the build's modes can produce: 2344 bytes in the passive build
 and 4456 bytes in the opt-in active build. The per-mode derivation of these two
 sizes lives in the
-[restricted capture document](handshake-and-deauth.md#capture-ram-sizing).
+[restricted capture document](restricted-capture.md#capture-ram-sizing).
 Because the buffer fits every valid capture by construction, a normal round never overflows
 it; a defensive runtime size check in `beginSave()` fails with
 `Outcome::storage_error` without serving a truncated buffer.

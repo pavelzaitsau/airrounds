@@ -588,7 +588,7 @@ private:
 
     // The RAM capture buffer holds the largest sealed PCAP any build mode produces, so a valid
     // round never overflows it. The per-mode sizing derivation lives in
-    // docs/handshake-and-deauth.md. An oversize frame set overflows the build, which fails the
+    // docs/restricted-capture.md. An oversize frame set overflows the build, which fails the
     // save rather than serving a truncated capture.
     static constexpr size_t eapolFrameSize = 512;
     static constexpr size_t beaconCaptureSize =

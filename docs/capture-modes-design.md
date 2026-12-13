@@ -197,7 +197,7 @@ the mode is built. A mode without an entry stays unavailable.
 
 The admission entries for the passive restricted mode and the active mode are
 restricted. They moved to the
-[restricted capture document](handshake-and-deauth.md), which an agent opens only
+[restricted capture document](restricted-capture.md), which an agent opens only
 with the author's explicit consent. Each entry answers every item of the
 [admission checklist](#admission-checklist) for its mode.
 
@@ -216,7 +216,7 @@ relies on. The active build confines its one transmit path instead; see
   gate variant proves no other file transmits. The active build opens the radio in
   `WIFI_MODE_STA`, confined to `firmware/active/`, so the interface exists for the
   transmit; the default build never leaves `WIFI_MODE_NULL`. The
-  [hardware bench](handshake-and-deauth.md#hardware-bench) confirms the transmit.
+  [hardware bench](restricted-capture.md#hardware-bench) confirms the transmit.
 - The receive filter passes the declared frame types only. For Beacon and
   for the scan it passes management frames only, as before.
 - `onFrame` runs under `receiveLock_` in the Wi-Fi callback. A mode that
@@ -229,7 +229,7 @@ A future passive mode may capture sensitive frames under the four limits in
 invariants above hold for such a mode too. The active mode (Todo B) is the
 exception: it transmits a targeted frame in a separate opt-in
 build, under [active operation](acceptable-use.md#active-operation). The
-[restricted capture document](handshake-and-deauth.md) and the default-build
+[restricted capture document](restricted-capture.md) and the default-build
 scoping above define it. See [T12](t12.md).
 
 ## Implementation steps
@@ -291,6 +291,6 @@ T11 built these; they run under `make check`.
 
 | Question | Needed before |
 | --- | --- |
-| The name and the behaviour of Todo B | Resolved: the active restricted mode fills it; see [handshake and deauth](handshake-and-deauth.md). |
+| The name and the behaviour of Todo B | Resolved: the active restricted mode fills it; see [restricted capture](restricted-capture.md). |
 | Cross-round dedup of captured networks | Deferred: within-round no-repeat covers the main case, and re-running a profile is an explicit operator choice. |
 | The evidence that the Mac checks for a confirmed absence | The first absence mode |

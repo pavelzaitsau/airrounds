@@ -2,13 +2,14 @@ sourcecode:
   type: git
   location:
     origin: https://github.com/pavelzaitsau/airrounds.git
-    commit_sha: 4db1d522fe90031c52aa9ea230004a09a3b8c147
+    commit_sha: 2837806d03cf8ee0ad1613a1dff06da90d1ce03d
     subdir: flipper
 
 description: "@docs/README.md"
 
 changelog: |
   ## 0.3
+  - Save a round to the Flipper microSD card when the Devboard has no card.
   - Relicense under GPL-3.0-only.
   - Keep Flash board hardware in the menu when the board stops answering, so it can be reflashed.
   - Fix the flash verify on the ESP32-S2.

@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+import functools
 import io
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -68,17 +70,15 @@ class TestDiscoveryTest(unittest.TestCase):
 
 
 class LeakCanaryTest(unittest.TestCase):
-    def canary(self, returncode, stderr):
-        result = subprocess.CompletedProcess([], returncode, "", stderr)
+    def canary(self, returncode, output):
+        result = subprocess.CompletedProcess([], returncode)
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(check, "run"), patch.object(check, "tool", return_value="clang++"), \
-                    patch.object(check, "guarded", return_value=result) as runner:
+                    patch.object(check, "execute", return_value=(result, output)) as runner:
                 with redirect_stdout(io.StringIO()):
                     check.leak_canary(Path(directory), [], {})
-                self.assertIn("leak_canary", runner.call_args.args[0][0])
-                options = runner.call_args.kwargs
-                self.assertEqual((options["stdout"], options["stderr"], options["text"]),
-                                 (subprocess.PIPE, subprocess.PIPE, True))
+                self.assertIn("leak_canary", str(runner.call_args.args[0][0]))
+                self.assertFalse(runner.call_args.kwargs["show_output"])
 
     def test_reported_leak_passes(self):
         self.canary(1, "==1==ERROR: LeakSanitizer: detected memory leaks\n")
@@ -199,7 +199,8 @@ class MainSelectionTest(unittest.TestCase):
         names = {"formatting": lambda fix=False: calls.append(("format", fix)),
                  "tests": lambda mode: calls.append(("tests", mode)),
                  "tidy": lambda: calls.append("tidy"), "cppcheck": lambda: calls.append("cppcheck"),
-                 "analyze": lambda: calls.append("analyze")}
+                 "analyze": lambda: calls.append("analyze"),
+                 "vendored": lambda: calls.append("vendored")}
         with patch.multiple(check, SOURCES=[Path(name) for name in sources],
                             unreachable_tests=lambda: [check.ROOT / name for name in skipped],
                             **names), patch.object(sys, "argv", ["check.py", selected]):
@@ -207,8 +208,11 @@ class MainSelectionTest(unittest.TestCase):
         return calls
 
     def test_all_runs_every_check_without_rewriting_files(self):
-        self.assertEqual(self.main("all"), [("format", False), ("tests", "test"), ("tests", "asan"),
-                                            ("tests", "tsan"), "tidy", "cppcheck", "analyze"])
+        calls = self.main("all")
+        # The drift check runs alone first; the other checks run at once, in any order.
+        self.assertEqual(calls[0], "vendored")
+        self.assertCountEqual(calls[1:], [("format", False), ("tests", "test"), ("tests", "asan"),
+                                          ("tests", "tsan"), "tidy", "cppcheck", "analyze"])
 
     def test_single_checks(self):
         self.assertEqual(self.main("format"), [("format", True)])
@@ -222,10 +226,131 @@ class MainSelectionTest(unittest.TestCase):
 
 
 class RunnerTest(unittest.TestCase):
+    def setUp(self):
+        self.reset()
+        self.addCleanup(self.reset)
+
+    def reset(self):
+        check.FAILED.clear()
+        check.STOP.clear()
+        del check.FIRST_FAILURE[:]
+
     def test_failed_command_stops_the_gate(self):
         with redirect_stdout(io.StringIO()):
             with self.assertRaises(subprocess.CalledProcessError):
                 check.run([sys.executable, "-c", "raise SystemExit(3)"])
+
+    def test_command_prints_with_its_output(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            check.run(["/bin/sh", "-c", "echo out; echo err >&2"])
+        self.assertEqual(output.getvalue(), "+ /bin/sh -c 'echo out; echo err >&2'\nout\nerr\n")
+
+    def test_output_without_a_newline_ends_its_line(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            check.run(["/usr/bin/printf", "ok"])
+            check.run(["/usr/bin/true"])
+        self.assertEqual(output.getvalue(), "+ /usr/bin/printf ok\nok\n+ /usr/bin/true\n")
+
+    def test_job_count(self):
+        with patch.dict(check.os.environ, {"AIRROUNDS_JOBS": "3"}):
+            self.assertEqual(check.job_count(), 3)
+        with patch.dict(check.os.environ, {"AIRROUNDS_JOBS": ""}):
+            self.assertEqual(check.job_count(), os.cpu_count())
+        for value in ("0", "-2", "auto"):
+            with patch.dict(check.os.environ, {"AIRROUNDS_JOBS": value}):
+                with self.assertRaisesRegex(SystemExit, "positive integer"):
+                    check.job_count()
+
+    def test_parallel_raises_the_failure_after_every_job_ends(self):
+        finished = []
+
+        def slow():
+            time.sleep(0.2)
+            finished.append("slow")
+
+        def fail():
+            raise ValueError("first")
+
+        with self.assertRaisesRegex(ValueError, "first"):
+            check.parallel([slow, fail])
+        self.assertEqual(finished, ["slow"])
+
+    def test_failure_skips_commands_that_have_not_started(self):
+        with redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(subprocess.CalledProcessError):
+                check.parallel([lambda: check.run(["/usr/bin/false"]),
+                                lambda: (check.FAILED.wait(10), check.run(["/bin/echo", "late"]))])
+        self.assertNotIn("late", output.getvalue())
+
+    def test_real_failure_wins_over_a_skipped_command(self):
+        def skipped():
+            raise check.Cancelled("skipped")
+
+        def failed():
+            # FAILED is set once parallel() has taken the skipped job's error.
+            check.FAILED.wait(10)
+            raise ValueError("real")
+
+        with self.assertRaisesRegex(ValueError, "real"):
+            check.parallel([skipped, failed])
+
+    def test_gate_reports_the_command_that_failed_first(self):
+        # The check with the first failure ends last, because a slow job holds it open.
+        def first():
+            check.run(["/usr/bin/false"])
+
+        def later():
+            check.FAILED.wait(10)
+            raise ValueError("later")
+
+        slow = functools.partial(check.parallel, [first, lambda: time.sleep(0.5)])
+        fast = functools.partial(check.parallel, [later])
+        with redirect_stdout(io.StringIO()):
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                check.gate([functools.partial(check.parallel, [slow, fast])])
+        self.assertEqual(raised.exception.cmd, ["/usr/bin/false"])
+
+    def test_stop_outranks_a_failure(self):
+        caught = []
+        previous = signal.signal(signal.SIGTERM, lambda number, _frame: caught.append(number))
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+
+        def failing_after_a_stop():
+            os.kill(os.getpid(), signal.SIGTERM)
+            check.STOP.wait(10)
+            raise ValueError("a result of the stop")
+
+        with self.assertRaises(check.Stopped) as raised:
+            check.gate([failing_after_a_stop])
+        self.assertEqual(raised.exception.args, (signal.SIGTERM,))
+        self.assertEqual(caught, [], "the gate passed its stop signal on to the caller")
+
+    def test_slots_bound_the_running_commands(self):
+        running = []
+        peak = []
+        lock = threading.Lock()
+
+        def fake_guarded(command, **kwargs):
+            with lock:
+                running.append(command)
+                peak.append(len(running))
+            time.sleep(0.05)
+            with lock:
+                running.remove(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.multiple(check, SLOTS=threading.BoundedSemaphore(2), guarded=fake_guarded), \
+                redirect_stdout(io.StringIO()):
+            check.parallel([functools.partial(check.run, ["job", str(number)])
+                            for number in range(6)])
+        self.assertEqual(max(peak), 2)
+
+    def test_long_output_keeps_its_end(self):
+        with tempfile.TemporaryFile() as output, patch.object(check, "OUTPUT_TAIL", 4):
+            output.write(b"0123456789")
+            self.assertEqual(check.tail(output), "[6 bytes of output cut]\n6789\n")
 
     def test_real_sources_cover_every_host_test(self):
         tests = sorted(path for path in (check.ROOT / "tests").glob("*/*_test.cpp"))
@@ -345,6 +470,78 @@ class GuardTest(unittest.TestCase):
                 gate.send_signal(number)
                 self.assertEqual(gate.wait(timeout=10), 128 + number)
                 self.assertTrue(self.wait_dead(child), "a child outlived the stop signal")
+
+    def test_stop_signal_kills_parallel_commands(self):
+        # Worker threads get no signal; the main thread must end their commands.
+        marker = self.marker("parallel.pid")
+        # The same nesting as make check: the gate runs checks, and each check runs its jobs.
+        body = ("import functools\n"
+                "job = functools.partial(check.run, ['/bin/sh', '-c', script])\n"
+                "check_ = functools.partial(check.parallel, [job])\n"
+                "try:\n"
+                "    check.gate([functools.partial(check.parallel, [check_])])\n"
+                "except check.Stopped as error:\n"
+                "    sys.exit(128 + error.args[0])\n")
+        gate = subprocess.Popen([sys.executable, "-c", self.gate_script(marker, body)],
+                                stdout=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: gate.poll() is None and gate.kill())
+        child = self.wait_for(marker)
+        gate.send_signal(signal.SIGTERM)
+        self.assertEqual(gate.wait(timeout=10), 128 + signal.SIGTERM)
+        self.assertTrue(self.wait_dead(child), "a parallel command outlived the stop signal")
+
+    def test_stopped_parallel_command_gets_sigterm_first(self):
+        # Like a single command, a parallel one gets time to remove its temporary files.
+        marker = self.marker("parallel-term.txt")
+        ready = self.marker("parallel-ready.pid")
+        child = ("import os, signal, sys, time\n"
+                 "def done(*_):\n"
+                 f"    open({str(marker)!r}, 'w').write('term')\n"
+                 "    sys.exit(0)\n"
+                 "signal.signal(signal.SIGTERM, done)\n"
+                 f"open({str(ready)!r}, 'w').write(str(os.getpid()))\n"
+                 "time.sleep(300)\n")
+        body = ("import functools\n"
+                f"job = functools.partial(check.run, [sys.executable, '-c', {child!r}])\n"
+                "try:\n"
+                "    check.gate([functools.partial(check.parallel, [job])])\n"
+                "except check.Stopped as error:\n"
+                "    sys.exit(128 + error.args[0])\n")
+        gate = subprocess.Popen([sys.executable, "-c", self.gate_script(marker, body)],
+                                stdout=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: gate.poll() is None and gate.kill())
+        self.wait_for(ready)
+        gate.send_signal(signal.SIGTERM)
+        self.assertEqual(gate.wait(timeout=10), 128 + signal.SIGTERM)
+        self.assertEqual(marker.read_text(), "term")
+
+    def test_parallel_command_that_ignores_sigterm_gets_sigkill(self):
+        ready = self.marker("stubborn.pid")
+        child = ("import os, signal, time\n"
+                 "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                 f"open({str(ready)!r}, 'w').write(str(os.getpid()))\n"
+                 "time.sleep(300)\n")
+        body = ("import functools\n"
+                f"job = functools.partial(check.run, [sys.executable, '-c', {child!r}])\n"
+                "try:\n"
+                "    check.gate([functools.partial(check.parallel, [job])])\n"
+                "except check.Stopped as error:\n"
+                "    sys.exit(128 + error.args[0])\n")
+        gate = subprocess.Popen([sys.executable, "-c", self.gate_script(ready, body)],
+                                stdout=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: gate.poll() is None and gate.kill())
+        pid = self.wait_for(ready)
+        gate.send_signal(signal.SIGTERM)
+        self.assertEqual(gate.wait(timeout=10), 128 + signal.SIGTERM)
+        self.assertTrue(self.wait_dead(pid), "a command that ignores SIGTERM outlived the gate")
+
+    def test_background_child_with_the_output_does_not_hold_the_gate(self):
+        marker = self.marker("holder.pid")
+        start = time.monotonic()
+        with redirect_stdout(io.StringIO()):
+            check.run(["/bin/sh", "-c", f"sleep 300 & echo $! > {marker}"])
+        self.assertLess(time.monotonic() - start, 10, "the gate waited for the background child")
+        self.assertTrue(self.wait_dead(self.wait_for(marker)))
 
     def test_ignored_hangup_stays_ignored(self):
         marker = self.marker("nohup.pid")

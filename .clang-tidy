@@ -1,8 +1,8 @@
 # Preserve the public enum representation; enum-size changes can break ABI.
+# The Clang Static Analyzer runs once, in `make analyze`, with the checkers that clang-analyzer-*
+# enabled here before. Adding clang-analyzer-* back analyses every file twice.
 Checks: >-
   -*,
-  clang-analyzer-*,
-  -clang-analyzer-optin.performance.Padding,
   bugprone-*,
   -bugprone-easily-swappable-parameters,
   -bugprone-exception-escape,

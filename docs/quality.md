@@ -41,9 +41,13 @@ each ESP32 image, runs Cppcheck with the target SDK settings, and checks the
 | `make test` | Every C++11 host test, the Python tests, the Node prototype tests, Mac PCAP checks, and the native Flipper UI emulator. It fails if a test file is out of reach. |
 | `make asan` | The C++ host tests with AddressSanitizer, LeakSanitizer, and UndefinedBehaviorSanitizer |
 | `make tsan` | The C++ host tests with ThreadSanitizer, in separate executables |
-| `make tidy` | Clang-Tidy and its Clang Analyzer checks on the host test translation units |
+| `make tidy` | Clang-Tidy checks on the host test translation units, without the Clang Static Analyzer |
 | `make cppcheck` | Host tests and included production headers, with native and 32-bit ESP32 profiles |
-| `make analyze` | Standalone Clang Static Analyzer; findings fail the command |
+| `make analyze` | Clang Static Analyzer: the default checkers plus the `fuchsia`, `nullability`, `optin`, `osx`, `security`, and `webkit` packages, without `optin.performance.Padding`. Findings fail the command. |
+
+The Clang Static Analyzer runs in `make analyze` only. Clang-Tidy ran the same
+checkers through `clang-analyzer-*`, so each file was analysed twice. The
+analyzer takes more than 99 % of the time Clang-Tidy spent.
 
 `make format-check` uses the clang-format it finds first: `CLANG_FORMAT`,
 `LLVM_BIN`, then Homebrew LLVM. Its version is not pinned. A newer clang-format
@@ -56,6 +60,27 @@ The tests include the real storage headers. File-system tests use a fresh
 temporary directory on each run. Sanitizers stop on the first detected error.
 ASan/UBSan and TSan run separately because their runtimes cannot be combined.
 The runner does not silently skip an unavailable tool or sanitizer.
+
+## Parallel runs
+
+`make check` runs the drift check of `flipper/shared/` first, then every other
+check at once. Inside a check, each host test file is a separate job. The gate
+runs at most one command per CPU core. Set `AIRROUNDS_JOBS` to change the
+limit; `AIRROUNDS_JOBS=1` runs one command at a time.
+
+The gate prints each command with its output after the command ends, so the
+output of parallel commands does not interleave. It prints the last 1 MiB of
+the output of one command and notes how much it cut. After the first failure,
+the gate starts no new command. It waits for the running commands, then ends
+with a line that names the command that failed or timed out first.
+
+On a stop signal, each running command gets `SIGTERM` and then `SIGKILL` after
+2 s, as described in [runaway tests](#runaway-tests). A second stop signal
+while the gate stops its commands changes nothing.
+
+On a 15-core Apple M5 Pro, `make check` takes ~45 s, and ~210 s with
+`AIRROUNDS_JOBS=1`. The analyzer on `tests/uart/protocol_test.cpp` is the
+slowest single job, at ~35 s, and sets the lower bound.
 
 ## Runaway tests
 

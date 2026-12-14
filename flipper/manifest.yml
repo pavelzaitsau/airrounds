@@ -2,7 +2,7 @@ sourcecode:
   type: git
   location:
     origin: https://github.com/pavelzaitsau/airrounds.git
-    commit_sha: 2837806d03cf8ee0ad1613a1dff06da90d1ce03d
+    commit_sha: 5b851bc4c5245b9cb8c9f6f29992e1b2d38a5d45
     subdir: flipper
 
 description: "@docs/README.md"

@@ -2,12 +2,15 @@ sourcecode:
   type: git
   location:
     origin: https://github.com/pavelzaitsau/airrounds.git
-    commit_sha: 5b851bc4c5245b9cb8c9f6f29992e1b2d38a5d45
+    commit_sha: 400850ce13571a8548122ff9c6e14c3fb74e4c1f
     subdir: flipper
 
 description: "@docs/README.md"
 
 changelog: |
+  ## 0.4.1
+  - No change on the device. The catalog description no longer uses inline code, which the catalog rejects.
+
   ## 0.4
   - No change on the device. The release tightens the build's quality checks.
 

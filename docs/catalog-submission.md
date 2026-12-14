@@ -12,44 +12,42 @@ catalog only after that copy changes too.
 
 ## Review status
 
-The reviewer raised five points against source commit `912fb90`. The source
-resolves four of them. The catalog manifest and the screenshots stay open.
+The reviewer raised five points against source commit `912fb90`. Release 0.4.1
+resolves all five, and the catalog manifest on the fork branch pins that
+release.
 
 | Review point | Status |
 | --- | --- |
-| Screenshots are black-and-white placeholders, not 512x256 qFlipper orange | Open, see [Known issues](#known-issues) |
-| `short_description` differs from `fap_description` | Resolved in `flipper/manifest.yml`, which has no `short_description`. Open in the catalog manifest, see [Known issues](#known-issues) |
-| Empty placeholder menu entries `Flash board hardware` and `Test board` | Implemented: the flash flow and the board self-test. `flipper/docs/README.md` now describes both and where the flash image comes from |
+| Screenshots are black-and-white placeholders, not 512x256 qFlipper orange | Resolved: the five files are qFlipper captures, 512x256, orange `(254, 138, 44)` on black |
+| `short_description` differs from `fap_description` | Resolved: neither manifest has `short_description`, so the bundler takes `fap_description` |
+| Empty placeholder menu entries `Flash board hardware` and `Test board` | Implemented: the flash flow and the board self-test. `flipper/docs/README.md` describes both and where the flash image comes from |
 | `PolyForm Noncommercial` license is not accepted | Resolved: the project is `GPL-3.0-only`, in `LICENSE` and the README |
 | README note that the project is not offered for use by anyone else | Resolved: README, `AGENTS.md`, and `docs/acceptable-use.md` state the research-only scope as the author's purpose, not a license condition |
 
 ## Known issues
 
-- The five catalog screenshots (`flipper/screenshots/01-menu.png` through
-  `05-about.png`) are 512x256 but black and white. The catalog requires qFlipper
-  orange `(254, 138, 44)` on black, taken with qFlipper's built-in screenshot
-  button. This needs the Flipper Zero with a flashed AirRounds build, so it is
-  deferred until a device run. Until then the submission cannot merge.
-- The catalog manifest is stale. It still carries the mismatched
-  `short_description`, an inline description, `commit_sha` `912fb90`, and a
-  changelog that ends at 0.2, while `fap_version` is 0.3. It changes only after
-  the source fixes are pushed, because `commit_sha` names the pushed commit.
 - `Flash board hardware` shows **No image** until the release files are on the
-  Flipper microSD card, and `Test board` shows **Not supported** on board
+  Flipper microSD card. `Test board` shows **Not supported** on board
   firmware without the self-test. The reviewer may read both as placeholders
   again, so the pull request reply explains them.
+- The 0.4 manifest failed the catalog bundler: `flipper/docs/README.md` used
+  inline code, which the catalog rejects. Release 0.4.1 removes it.
+  `tests/mac/test_catalog_manifest.py` now runs the catalog's Markdown,
+  `short_description`, and screenshot rules in `make check`.
 
 ## Resubmission steps
 
-Run these once a device is available.
-
-1. Flash the current build to the Flipper Zero and open AirRounds.
-2. Capture the five screens with qFlipper's screenshot button, 512x256 each, and
-   replace the files under `flipper/screenshots/`.
-3. Commit and push the source to `https://github.com/pavelzaitsau/airrounds`.
-4. In the catalog manifest, drop `short_description`, set `description` to
-   `"@docs/README.md"`, copy the changelog from `flipper/manifest.yml`, and set
-   `commit_sha` to the pushed commit.
+1. Run `make check`. `tests/mac/test_catalog_manifest.py` fails on any Markdown
+   element the catalog rejects and on a screenshot that is not a qFlipper
+   capture.
+2. Commit and push the source to `https://github.com/pavelzaitsau/airrounds`,
+   then pin `commit_sha` in `flipper/manifest.yml` to the pushed commit.
+3. Copy `flipper/manifest.yml` to `applications/GPIO/airrounds/manifest.yml` on
+   the fork branch.
+4. In the catalog checkout, run
+   `python3 tools/bundle.py --nolint applications/GPIO/airrounds/manifest.yml bundle.zip`
+   with the packages from `tools/requirements.txt`. The bundler clones the pinned
+   commit and builds it, so it catches what the unit test cannot.
 5. Push the fork branch and reply on the pull request. Say what each point
    changed, and that `Flash board hardware` needs the release image and
    `Test board` needs a Devboard with AirRounds firmware.

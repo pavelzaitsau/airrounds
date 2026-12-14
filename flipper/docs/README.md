@@ -35,10 +35,11 @@ interface.
 
 ## Board firmware
 
-AirRounds can flash the companion firmware to the Devboard from the app. Copy
-`airrounds.bin` and `airrounds.manifest` from the AirRounds release to
-`apps_data/airrounds` on the Flipper microSD card first; without them the app
-shows **No image**. The default image is receive-only. The app can also flash an active image, which you
+AirRounds can flash the companion firmware to the Devboard from the app. First
+copy the airrounds.bin and airrounds.manifest files from the AirRounds release
+to the apps_data/airrounds folder on the Flipper microSD card. Without these
+files, the app shows **No image**. The default image is receive-only. The app
+can also flash an active image, which you
 supply on the Devboard microSD card and confirm on screen; that image transmits
 a targeted frame to test a network you own. The active image is
 a separate, opt-in build and is not part of the default distribution.
